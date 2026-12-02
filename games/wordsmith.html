@@ -1,0 +1,391 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Wordsmith</title>
+<link rel="stylesheet" href="common.css">
+<script type="importmap">
+{ "imports": { "three": "https://unpkg.com/three@0.170.0/build/three.module.js", "three/addons/": "https://unpkg.com/three@0.170.0/examples/jsm/" } }
+</script>
+<style>
+  #blankPick { position: fixed; top: 70px; left: 50%; transform: translateX(-50%); z-index: 6; display: flex; flex-wrap: wrap; gap: 4px; max-width: 460px; justify-content: center; padding: 10px; background: rgba(20,22,28,.92); border-radius: 14px; }
+  #blankPick[hidden] { display: none; }
+  #blankPick span { width: 100%; text-align: center; font-weight: 700; }
+  #blankPick button { width: 30px; height: 30px; padding: 0; }
+</style>
+</head>
+<body>
+<p id="loadingWords" style="position:fixed;inset:0;display:grid;place-items:center;margin:0">Loading the dictionary…</p>
+<script type="module">
+import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { createScene, createMatch, ease, textTexture, seeded, shuffle, curtain, loadWords, burst } from './common.js';
+
+const WORDS = await loadWords();
+document.getElementById('loadingWords').remove();
+const S = createScene({ camera: [0, 11.5, 8.5], target: [0, 0, 1.2], minDistance: 7, maxDistance: 24 });
+const NAMES = ['Player 1', 'Player 2', 'Player 3', 'Player 4'];
+
+// ---------- the board: 13 x 13 with its own pattern of bonus squares ----------
+const N = 13, MID = 6, CS = 0.62;
+const BONUS = Array.from({ length: N }, () => Array(N).fill(''));
+// one eighth of the pattern, as offsets from the centre; the rest is its mirror images
+const PATTERN = { '3W': [[6, 6], [6, 0]], '2W': [[3, 3], [5, 5]], '3L': [[4, 1], [2, 2]], '2L': [[1, 1], [2, 0], [5, 2], [6, 3]] }; // no two entries may mirror onto the same square
+for (const [kind, list] of Object.entries(PATTERN)) for (const [a, b] of list)
+  for (const [x, y] of [[a, b], [b, a]]) for (const sx of [1, -1]) for (const sy of [1, -1]) BONUS[MID + sx * x][MID + sy * y] = kind;
+BONUS[MID][MID] = '★';
+// letters: how many are in the bag (100) and what each is worth
+const TILES = { A: [10, 1], B: [2, 3], C: [2, 3], D: [4, 2], E: [13, 1], F: [2, 4], G: [3, 2], H: [2, 4], I: [8, 1], J: [1, 8], K: [1, 5], L: [4, 1], M: [2, 3],
+  N: [6, 1], O: [9, 1], P: [2, 3], Q: [1, 9], R: [6, 1], S: [4, 1], T: [6, 1], U: [4, 1], V: [2, 5], W: [2, 4], X: [1, 8], Y: [2, 4], Z: [1, 9], '?': [2, 0] };
+// '?' is a blank on the rack; on the board a blank is stored as the lower-case letter it stands for, worth 0
+const VALUE = (l) => (l === '?' || l !== l.toUpperCase() ? 0 : TILES[l][1]);
+const tok = (l) => (l !== l.toUpperCase() ? '?' : l); // the rack tile a board letter came from
+const BAG = Object.entries(TILES).flatMap(([l, [k]]) => Array(k).fill(l));
+console.assert(BAG.length === 102, '100 letters and 2 blanks');
+const RACK = 7, FULL_RACK_BONUS = 40;
+
+// ---------- rules ----------
+let n = 2, grid, racks, bag, scores, turn, phase, over, rnd, log, scoreless, lastMove;
+const inside = (r, c) => r >= 0 && r < N && c >= 0 && c < N;
+const counts = (letters) => { const k = {}; for (const l of letters) k[l] = (k[l] || 0) + 1; return k; };
+const hasLetters = (rack, letters) => { const k = counts(rack); return letters.every((l) => k[l]-- > 0); };
+// Checks a placement and scores it. cells: [[row, col, letter], ...]
+function evaluate(cells, board = grid) {
+  if (!Array.isArray(cells) || !cells.length || cells.length > RACK) return { ok: false, why: 'Place some tiles' };
+  const seen = new Set();
+  for (const cell of cells) {
+    const [r, c, l] = cell ?? [];
+    if (!inside(r, c) || !/^[A-Za-z]$/.test(l ?? '') || board[r][c] || seen.has(r * N + c)) return { ok: false, why: 'That square is taken' };
+    seen.add(r * N + c);
+  }
+  const at = (r, c) => board[r]?.[c] || cells.find(([a, b]) => a === r && b === c)?.[2] || null;
+  const rows = new Set(cells.map(([r]) => r)), cols = new Set(cells.map(([, c]) => c));
+  let dr, dc;
+  if (rows.size === 1 && (cols.size > 1 || at(cells[0][0], cells[0][1] - 1) || at(cells[0][0], cells[0][1] + 1))) [dr, dc] = [0, 1];
+  else if (cols.size === 1) [dr, dc] = [1, 0];
+  else return { ok: false, why: 'Tiles must be in one row or one column' };
+  const sorted = [...cells].sort((a, b) => a[0] * N + a[1] - (b[0] * N + b[1]));
+  for (let r = sorted[0][0], c = sorted[0][1]; r <= sorted.at(-1)[0] && c <= sorted.at(-1)[1]; r += dr, c += dc) if (!at(r, c)) return { ok: false, why: 'Leave no gaps' };
+  const empty = board.every((row) => row.every((x) => !x));
+  if (empty && !cells.some(([r, c]) => r === MID && c === MID)) return { ok: false, why: 'The first word must cover the star' };
+  if (empty && cells.length < 2) return { ok: false, why: 'Words need at least two letters' };
+  const placed = (r, c) => cells.some(([a, b]) => a === r && b === c);
+  const word = (r, c, wr, wc) => { // the whole word through (r, c) in direction (wr, wc)
+    while (at(r - wr, c - wc)) { r -= wr; c -= wc; }
+    const out = [];
+    for (; at(r, c); r += wr, c += wc) out.push([r, c, at(r, c)]);
+    return out;
+  };
+  const words = [];
+  const main = word(sorted[0][0], sorted[0][1], dr, dc);
+  if (main.length > 1) words.push(main);
+  for (const [r, c] of cells) { const cross = word(r, c, dc, dr); if (cross.length > 1) words.push(cross); }
+  if (!words.length) return { ok: false, why: 'Make a word of two letters or more' };
+  if (!empty && !words.some((w) => w.some(([r, c]) => !placed(r, c)))) return { ok: false, why: 'Join your word to the tiles on the board' };
+  let score = 0;
+  const texts = [];
+  for (const w of words) {
+    const text = w.map(([, , l]) => l.toUpperCase()).join('');
+    if (!WORDS.has(text)) return { ok: false, why: `${text} isn't in the dictionary` };
+    let sum = 0, mult = 1;
+    for (const [r, c, l] of w) {
+      const b = placed(r, c) ? BONUS[r][c] : '';
+      sum += VALUE(l) * (b === '2L' ? 2 : b === '3L' ? 3 : 1);
+      mult *= b === '2W' ? 2 : b === '3W' ? 3 : 1;
+    }
+    score += sum * mult;
+    texts.push(text);
+  }
+  if (cells.length === RACK) score += FULL_RACK_BONUS;
+  return { ok: true, score, words: texts };
+}
+function draw(p, k) { for (let i = 0; i < k && bag.length; i++) racks[p].push(bag.pop()); }
+function finish() {
+  over = true;
+  const left = racks.map((r) => r.reduce((s, l) => s + VALUE(l), 0)), out = racks.findIndex((r) => !r.length);
+  left.forEach((v, k) => (scores[k] -= v));
+  if (out >= 0) scores[out] += left.reduce((a, b) => a + b, 0);
+}
+function apply(mv) {
+  if (over) return false;
+  if (mv?.seed !== undefined) {
+    if (phase !== 'deal' || !Number.isInteger(mv.seed)) return false;
+    rnd = seeded(mv.seed); bag = shuffle([...BAG], rnd);
+    for (let p = 0; p < n; p++) draw(p, RACK);
+    phase = 'play'; turn = 0; log = '';
+    show();
+    return true;
+  }
+  if (phase !== 'play') return false;
+  const p = turn;
+  if (mv?.place) {
+    const cells = mv.place;
+    if (!Array.isArray(cells) || !hasLetters(racks[p], cells.map((x) => tok(String(x?.[2] ?? ''))))) return false;
+    const ev = evaluate(cells);
+    if (!ev.ok) return false;
+    for (const [r, c, l] of cells) { grid[r][c] = l; racks[p].splice(racks[p].indexOf(tok(l)), 1); }
+    scores[p] += ev.score; draw(p, cells.length); scoreless = 0;
+    lastMove = { cells, score: ev.score, p };
+    log = `${NAMES[p]} played ${ev.words.join(', ')} for ${ev.score}${cells.length === RACK ? ' (full rack bonus!)' : ''}`;
+    if (!racks[p].length && !bag.length) finish();
+  } else if (Array.isArray(mv?.swap)) {
+    if (bag.length < RACK || !mv.swap.length || mv.swap.length > RACK || !hasLetters(racks[p], mv.swap)) return false;
+    for (const l of mv.swap) racks[p].splice(racks[p].indexOf(l), 1);
+    draw(p, mv.swap.length); bag.push(...mv.swap); shuffle(bag, rnd);
+    scoreless++; lastMove = null; log = `${NAMES[p]} swapped ${mv.swap.length} tile${mv.swap.length > 1 ? 's' : ''}`;
+  } else if (mv?.pass) { scoreless++; lastMove = null; log = `${NAMES[p]} passed`; }
+  else return false;
+  if (scoreless >= 2 * n) { log += ' · everyone passed twice'; finish(); }
+  if (!over) turn = (turn + 1) % n;
+  show();
+  return true;
+}
+function reset(rejoin, count = 2) {
+  n = count; grid = Array.from({ length: N }, () => Array(N).fill(null)); racks = Array.from({ length: n }, () => []); bag = [];
+  scores = Array(n).fill(0); turn = 0; phase = 'deal'; over = false; log = ''; scoreless = 0; lastMove = null; seeding = false; viewer = null;
+  pending = []; swapping = null; order = []; boardTiles.forEach((m) => S.scene.remove(m)); boardTiles.clear();
+  show();
+}
+
+// ---------- computer: tries every dictionary word it can make with its rack and one letter already on the board ----------
+let lexicon = null; // words of 2 to 8 letters with their letter counts
+function aiMove() {
+  lexicon ??= [...WORDS].filter((w) => w.length >= 2 && w.length <= 8 && /^[A-Z]+$/.test(w)).map((w) => [w, counts(w)]);
+  const rack = racks[turn], have = counts(rack), blanks = have['?'] || 0, empty = grid.every((row) => row.every((x) => !x));
+  let best = null;
+  const tryCells = (cells) => { const ev = evaluate(cells); if (ev.ok && (!best || ev.score > best.score)) best = { cells, score: ev.score }; };
+  const anchors = [];
+  for (let r = 0; r < N; r++) for (let c = 0; c < N; c++) if (grid[r][c]) anchors.push([r, c, grid[r][c].toUpperCase()]);
+  const useRack = (cells) => { // spend real tiles first, blanks for the rest
+    const k = { ...have };
+    for (const cell of cells) { if (k[cell[2]] > 0) k[cell[2]]--; else if (k['?'] > 0) { k['?']--; cell[2] = cell[2].toLowerCase(); } else return null; }
+    return cells;
+  };
+  for (const [w, k] of lexicon) {
+    let short = 0, missing = null;
+    for (const l in k) { const d = k[l] - (have[l] || 0); if (d > 0) { short += d; missing = l; if (short > 1 + blanks) break; } }
+    if (short > 1 + blanks) continue;
+    if (empty) {
+      if (short > blanks || w.length > RACK) continue;
+      for (let s = MID - w.length + 1; s <= MID; s++) if (s >= 0 && s + w.length <= N) { const cells = useRack([...w].map((l, i) => [MID, s + i, l])); if (cells) tryCells(cells); }
+      continue;
+    }
+    for (const [ar, ac, al] of anchors) {
+      if (blanks ? !k[al] : short ? al !== missing : !k[al]) continue;
+      for (let i = 0; i < w.length; i++) {
+        if (w[i] !== al) continue;
+        for (const [dr, dc] of [[0, 1], [1, 0]]) {
+          const r0 = ar - i * dr, c0 = ac - i * dc, r1 = r0 + (w.length - 1) * dr, c1 = c0 + (w.length - 1) * dc;
+          if (!inside(r0, c0) || !inside(r1, c1) || grid[r0 - dr]?.[c0 - dc] || grid[r1 + dr]?.[c1 + dc]) continue;
+          const cells = [];
+          let fits = true;
+          for (let j = 0; j < w.length && fits; j++) {
+            const r = r0 + j * dr, c = c0 + j * dc;
+            if (grid[r][c]) fits = grid[r][c].toUpperCase() === w[j]; else cells.push([r, c, w[j]]);
+          }
+          if (fits && cells.length && useRack(cells)) tryCells(cells);
+        }
+      }
+    }
+  }
+  if (best) return { place: best.cells };
+  if (bag.length >= RACK) { const junk = rack.filter((l, i) => !'AEIOURSTLN?'.includes(l) || rack.indexOf(l) !== i); return { swap: (junk.length ? junk : rack).slice(0, 5) }; } // awkward letters and doubles
+  return { pass: true };
+}
+
+// ---------- 3D: a wooden board, letter tiles, and your rack ----------
+const wood = new THREE.MeshStandardMaterial({ color: 0x7a4e2c, roughness: 0.6 });
+const base = new THREE.Mesh(new RoundedBoxGeometry(N * CS + 0.6, 0.3, N * CS + 0.6, 3, 0.08), wood);
+base.position.y = -0.15; base.receiveShadow = base.castShadow = true;
+S.scene.add(base);
+const BONUS_LOOK = { '3W': ['#c0392b', 'WORD ×3'], '2W': ['#e8907a', 'WORD ×2'], '3L': ['#2c6fb7', 'LETTER ×3'], '2L': ['#8cc4e8', 'LETTER ×2'], '★': ['#e8b04a', '★'] };
+const boardTex = textTexture((g, w) => {
+  const s = w / N;
+  g.fillStyle = '#e9dcc0'; g.fillRect(0, 0, w, w);
+  for (let r = 0; r < N; r++) for (let c = 0; c < N; c++) {
+    const b = BONUS[r][c];
+    if (b) { g.fillStyle = BONUS_LOOK[b][0]; g.fillRect(c * s + 3, r * s + 3, s - 6, s - 6); }
+    if (b) {
+      g.fillStyle = '#fff'; g.textAlign = 'center'; g.textBaseline = 'middle';
+      if (b === '★') { g.font = `${s * 0.6}px system-ui`; g.fillText('★', c * s + s / 2, r * s + s / 2); }
+      else { const [a, bb] = BONUS_LOOK[b][1].split(' '); g.font = `800 ${s * 0.17}px system-ui`; g.fillText(a, c * s + s / 2, r * s + s * 0.38); g.font = `800 ${s * 0.26}px system-ui`; g.fillText(bb, c * s + s / 2, r * s + s * 0.66); }
+    }
+  }
+  g.strokeStyle = 'rgba(90,60,30,.35)'; g.lineWidth = 3;
+  for (let k = 0; k <= N; k++) { g.beginPath(); g.moveTo(k * s, 0); g.lineTo(k * s, w); g.moveTo(0, k * s); g.lineTo(w, k * s); g.stroke(); }
+}, 1300, 1300);
+const boardMesh = new THREE.Mesh(new THREE.PlaneGeometry(N * CS, N * CS), new THREE.MeshStandardMaterial({ map: boardTex, roughness: 0.8 }));
+boardMesh.rotation.x = -Math.PI / 2; boardMesh.position.y = 0.005; boardMesh.receiveShadow = true;
+S.scene.add(boardMesh);
+const cellPos = (r, c, y = 0.07) => new THREE.Vector3((c - MID) * CS, y, (r - MID) * CS);
+
+const letterTex = new Map(), tileSide = new THREE.MeshStandardMaterial({ color: 0xe7cf9c, roughness: 0.6 });
+function tileMaterials(l) {
+  if (!letterTex.has(l)) letterTex.set(l, new THREE.MeshStandardMaterial({ roughness: 0.5, map: textTexture((g, w, h) => {
+    g.fillStyle = '#f4e4bf'; g.fillRect(0, 0, w, h);
+    if (l === '?') return; // a blank: nothing on it
+    const blank = l !== l.toUpperCase();
+    g.fillStyle = blank ? '#b8452a' : '#3b2814'; g.font = '800 150px Georgia, serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(l.toUpperCase(), w / 2 - 8, h / 2 + 8);
+    if (!blank) { g.font = '800 52px system-ui, sans-serif'; g.textAlign = 'right'; g.fillText(VALUE(l), w - 22, h - 34); }
+  }, 256, 256) }));
+  return [tileSide, tileSide, letterTex.get(l), tileSide, tileSide, tileSide];
+}
+const tileGeo = new RoundedBoxGeometry(CS * 0.9, 0.12, CS * 0.9, 3, 0.04);
+function tileMesh(l) { const m = new THREE.Mesh(tileGeo, tileMaterials(l)); m.castShadow = true; m.userData.letter = l; S.scene.add(m); return m; }
+const boardTiles = new Map(); // r * N + c -> mesh
+
+// the rack in front of you
+const RACK_Z = MID * CS + 1.5;
+const rackWood = new THREE.Mesh(new RoundedBoxGeometry(RACK * 0.82 + 0.5, 0.22, 0.7, 3, 0.06), wood);
+rackWood.position.set(0, 0.11, RACK_Z); rackWood.castShadow = true;
+S.scene.add(rackWood);
+let rackMeshes = [], rackKey = '';
+const rackSpot = (i, lift = 0) => new THREE.Vector3((i - (RACK - 1) / 2) * 0.82, 0.52 + lift, RACK_Z - 0.05);
+
+// ---------- your turn: pick a tile from the rack, then a square ----------
+let viewer = null, order = [], pending = [], selected = null, swapping = null, hint = '', blankAt = null;
+const myTurn = () => !!match?.canPlay() && viewer === turn && phase === 'play';
+function show() {
+  if (!grid) return;
+  // board tiles: drop in any that are new
+  for (let r = 0; r < N; r++) for (let c = 0; c < N; c++) {
+    const l = grid[r][c], key = r * N + c;
+    if (l && !boardTiles.has(key)) {
+      const m = tileMesh(l), to = cellPos(r, c), from = to.clone().setY(3);
+      m.position.copy(from); boardTiles.set(key, m);
+      const delay = lastMove ? lastMove.cells.findIndex(([a, b]) => a === r && b === c) : 0;
+      setTimeout(() => S.tween(m, 0.5, (t) => m.position.lerpVectors(from, to, ease.bounce(t))), Math.max(0, delay) * 90);
+      if (lastMove?.cells.some(([a, b]) => a === r && b === c)) glow(m);
+    }
+  }
+  if (lastMove && !lastMove.shown) { lastMove.shown = true; popScore(lastMove); }
+  // your rack (the tiles of whoever is looking at the screen)
+  const rack = viewer === null ? [] : racks[viewer] ?? [];
+  const key = rack.join('');
+  if (key !== rackKey || order.length !== rack.length) { rackKey = key; order = [...rack]; pending = []; selected = null; swapping = null; }
+  for (const m of rackMeshes) S.scene.remove(m);
+  rackMeshes = order.map((l, i) => {
+    const isPending = pending.find((p) => p.slot === i);
+    const m = tileMesh(isPending?.as ?? l); m.userData.slot = i;
+    if (isPending) { m.position.copy(cellPos(isPending.r, isPending.c, 0.12)); m.material = m.material.map((x, k) => (k === 2 ? x : pendingSide)); }
+    else { m.position.copy(rackSpot(i, selected === i || swapping?.has(i) ? 0.25 : 0)); m.rotation.x = 0.95; }
+    if (swapping?.has(i)) m.position.y += 0.1;
+    return m;
+  });
+  refresh();
+}
+const pendingSide = new THREE.MeshStandardMaterial({ color: 0x9fe0a0, emissive: 0x2f8f3a, emissiveIntensity: 0.4 });
+function glow(m) {
+  const mats = m.material.map((x) => x.clone()); m.material = mats;
+  S.tween('glow' + m.id, 2.5, (t) => mats.forEach((x) => { x.emissive.set(0xffc24a); x.emissiveIntensity = 0.5 * (1 - t); }));
+}
+function popScore({ cells, score }) {
+  const [r, c] = cells[cells.length - 1], at = cellPos(r, c, 0.8);
+  const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: textTexture((g, w, h) => { g.font = '900 90px system-ui'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineWidth = 12; g.strokeStyle = '#3b2814'; g.strokeText('+' + score, w / 2, h / 2); g.fillStyle = '#ffd54a'; g.fillText('+' + score, w / 2, h / 2); }, 256, 128), transparent: true, depthTest: false }));
+  sprite.scale.set(1.6, 0.8, 1); sprite.position.copy(at); S.scene.add(sprite);
+  burst(S, at, { count: 30, speed: 3 });
+  S.tween(sprite, 1.8, (t) => { sprite.position.y = at.y + t * 1.5; sprite.material.opacity = 1 - t * t; }, () => S.scene.remove(sprite));
+}
+const cellsOf = () => pending.map((p) => [p.r, p.c, p.as ?? order[p.slot]]);
+function preview() {
+  if (!pending.length) return { ok: false, why: 'Pick a tile, then click a square' };
+  return evaluate(cellsOf());
+}
+
+// ---------- match ----------
+const $ = (id) => document.getElementById(id);
+let match, seeding = false, curtainUp = false;
+reset();
+match = createMatch({
+  game: 'wordsmith', title: 'Wordsmith', names: NAMES, players: [2, 4],
+  actions: `<div class="chips" id="chips"></div><button id="play" class="go">Play</button><button id="recall">Take back</button><button id="shuffleRack">Shuffle</button><button id="swap">Swap</button><button id="pass">Pass</button>
+    <div id="blankPick" hidden><span>Blank is:</span>${[...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'].map((l) => `<button data-l="${l}">${l}</button>`).join('')}</div>`,
+  help: `<p>Build crossing words on the board, like a crossword. Everyone has a rack of 7 letter tiles.</p>
+    <ul><li>Click a tile on your rack, then a square on the board. Click a placed tile to take it back. Press <b>Play</b> when your word is ready.</li>
+    <li>Tiles go in one row or one column with no gaps, and must join the tiles already there. The first word covers the star.</li>
+    <li>Every word you make, across and down, must be a real word. Your score is the letters' values (the small numbers), with bonus squares: <b>Letter ×2/×3</b> and <b>Word ×2/×3</b>.</li>
+    <li>The two <b>blank</b> tiles can be any letter you choose, but score 0. They show their letter in red.</li>
+    <li>Use all 7 tiles in one go for +${FULL_RACK_BONUS}. You can also swap tiles (while 7 or more are left in the bag) or pass.</li>
+    <li>The game ends when someone uses their last tile and the bag is empty, or everyone passes twice. Tiles left on your rack count against you.</li></ul>`,
+  rules: {
+    apply, reset, turn: () => turn,
+    ai: () => new Promise((r) => setTimeout(() => r(aiMove()), 50)),
+    result: () => {
+      if (!over) return null;
+      const top = Math.max(...scores), winners = scores.flatMap((s, k) => (s === top ? [k] : [])), win = winners.map((k) => NAMES[k]);
+      return { text: `${win.join(' and ')} win${win.length > 1 ? '' : 's'} with ${top} points!`, winners };
+    },
+    describe: () => (phase === 'deal' ? 'Filling the bag…' : `${NAMES[turn]}'s turn${myTurn() && hint ? ` · ${hint}` : ''}`) + (log ? ` · ${log}` : ''),
+    info: () => `<table class="stats"><tr><th>Player</th><th>Score</th><th>Tiles</th></tr>${scores.map((s, k) => `<tr><td>${NAMES[k]}${k === turn && !over ? ' ←' : ''}</td><td>${s}</td><td>${racks[k].length}</td></tr>`).join('')}</table><p>Tiles left in the bag: ${bag.length}</p>`,
+  },
+});
+function refresh() {
+  if (!match) return;
+  const m = match.mode();
+  if (m === 'local' && phase === 'play' && !over && viewer !== turn) {
+    if (!curtainUp) { curtainUp = true; viewer = null; show(); curtain(`${NAMES[turn]}'s turn. Pass the screen to them.`).then(() => { curtainUp = false; viewer = turn; show(); }); }
+  } else if (m !== 'local') { viewer = match.seat(); if (curtainUp) { $('curtain').hidden = true; curtainUp = false; } }
+  else if (over) viewer = turn;
+  $('chips').innerHTML = scores.map((s, k) => `<span class="chip${k === turn && !over ? ' turn' : ''}">${NAMES[k]}: ${s}</span>`).join('') + `<span class="chip">Bag: ${bag.length}</span>`;
+  const mine = myTurn(), pv = preview();
+  hint = swapping ? 'pick the tiles to swap, then press Swap again' : pv.ok ? `${pv.words.join(', ')} scores ${pv.score}` : pending.length ? pv.why : '';
+  $('play').textContent = pv.ok ? `Play +${pv.score}` : 'Play';
+  $('play').disabled = !mine || !pv.ok || !!swapping;
+  $('recall').disabled = !mine || !pending.length;
+  $('shuffleRack').disabled = viewer === null || !order.length;
+  $('swap').disabled = !mine || bag.length < RACK || !!pending.length;
+  $('swap').textContent = swapping ? (swapping.size ? `Swap ${swapping.size}` : 'Cancel') : 'Swap';
+  $('pass').disabled = !mine;
+  if (!mine || selected === null) { blankAt = null; $('blankPick').hidden = true; }
+  match.status();
+}
+$('play').onclick = () => { const cells = cellsOf(); if (evaluate(cells).ok) match.submit({ place: cells }); };
+$('blankPick').onclick = (e) => {
+  const l = e.target.closest('[data-l]')?.dataset.l;
+  if (!l || !blankAt) return;
+  pending.push({ ...blankAt, as: l.toLowerCase() }); blankAt = null; $('blankPick').hidden = true;
+  selected = order.findIndex((_, i) => !pending.some((p) => p.slot === i)); if (selected < 0) selected = null;
+  show();
+};
+$('recall').onclick = () => { pending = []; selected = null; show(); };
+$('shuffleRack').onclick = () => { pending = []; selected = null; order = shuffle([...order], Math.random); show(); };
+$('pass').onclick = () => match.submit({ pass: true });
+$('swap').onclick = () => {
+  if (!swapping) { swapping = new Set(); selected = null; }
+  else if (swapping.size) { const letters = [...swapping].map((i) => order[i]); swapping = null; match.submit({ swap: letters }); return; }
+  else swapping = null;
+  show();
+};
+S.onClick((e) => {
+  if (!myTurn()) return;
+  const t = S.pick(e, rackMeshes);
+  if (t) {
+    const i = t.object.userData.slot, p = pending.findIndex((x) => x.slot === i);
+    if (swapping) { swapping.has(i) ? swapping.delete(i) : swapping.add(i); }
+    else if (p >= 0) pending.splice(p, 1); // take a placed tile back
+    else selected = selected === i ? null : i;
+    return show();
+  }
+  const h = S.pick(e, [boardMesh]);
+  if (h && selected !== null && !swapping) {
+    const c = Math.floor(h.uv.x * N), r = Math.floor((1 - h.uv.y) * N);
+    if (inside(r, c) && !grid[r][c] && !pending.some((p) => p.r === r && p.c === c)) {
+      if (order[selected] === '?') { blankAt = { r, c, slot: selected }; $('blankPick').hidden = false; return; } // ask which letter first
+      pending.push({ r, c, slot: selected });
+      selected = order.findIndex((_, i) => i !== selected && !pending.some((p) => p.slot === i)); // the next free tile, ready to place
+      if (selected < 0) selected = null;
+      show();
+    }
+  }
+});
+S.onHover((e) => { S.canvas.style.cursor = myTurn() && (S.pick(e, rackMeshes) || (selected !== null && S.pick(e, [boardMesh]))) ? 'pointer' : ''; });
+setInterval(() => {
+  if (phase === 'deal' && !seeding && match.canPlay() && match.seat() === 0) { seeding = true; match.submit({ seed: Math.floor(Math.random() * 2 ** 31) }); }
+  refresh();
+}, 300);
+show();
+window.ws = { state: () => ({ turn, phase, over, grid: grid.map((r) => r.map((x) => x || '.').join('')).join('/'), scores, racks: racks.map((r) => r.join('')), bag: bag.length }), ai: aiMove, match, evaluate }; // for testing in the console
+</script>
+</body>
+</html>

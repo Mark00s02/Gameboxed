@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Boomtown</title>
+<link rel="stylesheet" href="common.css">
+<script type="importmap">
+{ "imports": { "three": "https://unpkg.com/three@0.170.0/build/three.module.js", "three/addons/": "https://unpkg.com/three@0.170.0/examples/jsm/" } }
+</script>
+</head>
+<body>
+<p class="credit">Boat tokens and palms: Kenney Watercraft &amp; Pirate Kits (CC0)</p>
+<script type="module">
+import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { createScene, createMatch, ease, makeDie, rollDie, walk, burst, loadModel, fitModel, textTexture } from './common.js';
+
+const V3 = THREE.Vector3, T = 1.7; // tile spacing
+const S = createScene({ camera: [0, 11.5, 9.5], target: [0, 0, 0.6], minDistance: 7, maxDistance: 26 });
+const NAMES = ['Red', 'Blue', 'Green', 'Yellow'], COLORS = [0xe0453c, 0x3c7be0, 0x3cb371, 0xf2c230];
+const GROUPS = ['#8b5a2b', '#5fb8e8', '#d955a8', '#f0952a', '#2f9e58', '#2b4bb0'];
+const SQ = [
+  { name: 'Start', kind: 'start' },
+  { name: 'Pebble Path', kind: 'street', group: 0, price: 60, rent: 6 },
+  { name: 'Fortune', kind: 'fortune' },
+  { name: 'Cobble Row', kind: 'street', group: 0, price: 80, rent: 8 },
+  { name: 'North Ferry', kind: 'ferry', price: 150 },
+  { name: 'Rest Stop', kind: 'rest' },
+  { name: 'Lantern St', kind: 'street', group: 1, price: 100, rent: 10 },
+  { name: 'Willow Way', kind: 'street', group: 1, price: 120, rent: 12 },
+  { name: 'Fortune', kind: 'fortune' },
+  { name: 'Copper Ct', kind: 'street', group: 2, price: 140, rent: 14 },
+  { name: 'Harbor Fair', kind: 'rest' },
+  { name: 'Brass Ave', kind: 'street', group: 2, price: 160, rent: 16 },
+  { name: 'Ember Rd', kind: 'street', group: 3, price: 180, rent: 18 },
+  { name: 'South Ferry', kind: 'ferry', price: 150 },
+  { name: 'Cinder Ln', kind: 'street', group: 3, price: 200, rent: 20 },
+  { name: 'Tax Office', kind: 'tax' },
+  { name: 'Jade Blvd', kind: 'street', group: 4, price: 260, rent: 26 },
+  { name: 'Ivy Square', kind: 'street', group: 4, price: 280, rent: 28 },
+  { name: 'Summit Dr', kind: 'street', group: 5, price: 350, rent: 40 },
+  { name: 'Crown Heights', kind: 'street', group: 5, price: 400, rent: 50 },
+];
+const CARDS = [['Found a wallet on the pier', 100], ['Won the street fair raffle', 50], ['Roof repairs', -80], ['Parking ticket', -40], ['Birthday money', 60], ['Boat engine trouble', -120], ['Sold old furniture', 70], ['Charity donation', -30]];
+
+// ---------- rules ----------
+let players = 2, pos, cash, out, owner, turn, phase, winner, moveNo, log, broke = []; // broke: who went out, in order
+function rentOf(i) {
+  const s = SQ[i], o = owner[i];
+  if (s.kind === 'ferry') return [4, 13].every((f) => owner[f] === o) ? 80 : 40;
+  const fullSet = SQ.every((x, j) => x.group !== s.group || owner[j] === o);
+  return s.rent * (fullSet ? 2 : 1); // owning the whole colour doubles the rent
+}
+// A player below $0 is out and their streets go back on sale. The last one left wins.
+function endTurn() {
+  phase = 'roll';
+  const p = turn;
+  if (cash[p] < 0) {
+    out[p] = true; broke.push(p);
+    log += ` · ${NAMES[p]} went broke!`;
+    const lost = Object.keys(owner).filter((i) => owner[i] === p).map(Number);
+    for (const i of lost) delete owner[i];
+    showBroke(p, lost);
+    const left = out.map((o, k) => (o ? -1 : k)).filter((k) => k >= 0);
+    if (left.length === 1) { winner = left[0]; return; }
+  }
+  do turn = (turn + 1) % players; while (out[turn]);
+}
+function apply(mv) {
+  if (winner !== null) return false;
+  const p = turn;
+  if (mv?.roll) {
+    const [a, b] = mv.roll;
+    if (phase !== 'roll' || ![a, b].every((d) => Number.isInteger(d) && d >= 1 && d <= 6)) return false;
+    const from = pos[p], steps = [...Array(a + b)].map((_, k) => (from + k + 1) % 20), to = steps.at(-1);
+    pos[p] = to;
+    const fx = [];
+    if (from + a + b >= 20) { cash[p] += 200; fx.push(['bonus', p, 200]); }
+    const s = SQ[to];
+    log = `${NAMES[p]} rolled ${a + b} → ${s.name}`;
+    if (s.price && owner[to] === undefined) {
+      if (cash[p] >= s.price) phase = 'buy';
+      else log += ` (can't afford $${s.price})`;
+    } else if (s.price && owner[to] !== p) {
+      const rent = rentOf(to);
+      cash[p] -= rent; cash[owner[to]] += rent;
+      fx.push(['rent', p, rent, owner[to]]);
+      log += `, pays $${rent} rent to ${NAMES[owner[to]]}`;
+    } else if (s.kind === 'fortune') {
+      const [text, amount] = CARDS[(moveNo * 7 + a + b) % CARDS.length]; // the same card on every screen, without sharing a deck
+      cash[p] += amount;
+      fx.push([amount > 0 ? 'bonus' : 'pay', p, Math.abs(amount)]);
+      log += `: ${text} (${amount > 0 ? '+' : '−'}$${Math.abs(amount)})`;
+    } else if (s.kind === 'tax') { cash[p] -= 100; fx.push(['pay', p, 100]); log += ', pays $100 tax'; }
+    moveNo++;
+    show(p, [a, b], steps, fx);
+    if (phase !== 'buy') endTurn();
+    return true;
+  }
+  if (typeof mv?.buy === 'boolean' && phase === 'buy') {
+    const i = pos[p];
+    if (mv.buy && cash[p] >= SQ[i].price) { cash[p] -= SQ[i].price; owner[i] = p; log = `${NAMES[p]} bought ${SQ[i].name}`; showBuy(p, i); }
+    else log = `${NAMES[p]} passed on ${SQ[i].name}`;
+    endTurn();
+    refresh();
+    return true;
+  }
+  return false;
+}
+function reset(rejoin, n = 2) {
+  players = n; pos = Array(n).fill(0); cash = Array(n).fill(1500); out = Array(n).fill(false);
+  owner = {}; turn = 0; phase = 'roll'; winner = null; broke = []; moveNo = 0; log = '';
+  queue = Promise.resolve(); gen++; animating = 0;
+  houses.clear(); houseAt.clear();
+  tokens.forEach((t, k) => { if (t) { S.tween(t, 0.01, () => t.position.copy(spot(0, k))); t.rotation.set(0, -Math.PI / 2, 0); t.visible = k < n; } });
+  refresh();
+}
+
+// ---------- board ----------
+function tileXZ(i) {
+  const side = Math.floor(i / 5), j = i % 5;
+  const [x, z] = [[2.5 - j, 2.5], [-2.5, 2.5 - j], [-2.5 + j, -2.5], [2.5, -2.5 + j]][side];
+  return { x: x * T, z: z * T, rot: -side * Math.PI / 2 };
+}
+const CORNER = [[-0.32, -0.3], [0.32, -0.3], [-0.32, 0.3], [0.32, 0.3]]; // up to four tokens share a square
+const spot = (i, k) => { const { x, z } = tileXZ(i); return new V3(x + CORNER[k][0], 0.12, z + CORNER[k][1]); };
+const ICON = { start: '➜', fortune: '?', ferry: '⛴', rest: '☕', tax: '$' };
+const tileGeo = new RoundedBoxGeometry(T - 0.08, 0.2, T - 0.08, 2, 0.05);
+const sideMat = new THREE.MeshStandardMaterial({ color: 0xf2ead8, roughness: 0.6 });
+SQ.forEach((s, i) => {
+  const tex = textTexture((g, w) => {
+    g.fillStyle = '#fbf6ea'; g.fillRect(0, 0, w, w);
+    if (s.kind === 'street') { g.fillStyle = GROUPS[s.group]; g.fillRect(0, 0, w, w * 0.24); }
+    g.fillStyle = '#2b2b30'; g.textAlign = 'center';
+    g.font = `bold ${w * 0.12}px system-ui`;
+    const words = s.name.split(' ');
+    words.forEach((wd, k) => g.fillText(wd, w / 2, w * (s.kind === 'street' ? 0.42 : 0.2) + k * w * 0.14));
+    if (ICON[s.kind]) { g.font = `${w * 0.3}px system-ui`; g.fillText(ICON[s.kind], w / 2, w * 0.72); }
+    if (s.price) { g.font = `600 ${w * 0.11}px system-ui`; g.fillText(`$${s.price}`, w / 2, w * 0.92); }
+  });
+  const tile = new THREE.Mesh(tileGeo, [sideMat, sideMat, new THREE.MeshStandardMaterial({ map: tex, roughness: 0.6 }), sideMat, sideMat, sideMat]);
+  const { x, z, rot } = tileXZ(i);
+  tile.position.set(x, 0, z); tile.rotation.y = rot;
+  tile.receiveShadow = tile.castShadow = true;
+  S.scene.add(tile);
+});
+const center = new THREE.Mesh(new THREE.BoxGeometry(4 * T - 0.1, 0.12, 4 * T - 0.1), [
+  ...Array(2).fill(new THREE.MeshStandardMaterial({ color: 0x2f7d4f })),
+  new THREE.MeshStandardMaterial({ map: textTexture((g, w) => {
+    g.fillStyle = '#3c9a62'; g.fillRect(0, 0, w, w);
+    g.fillStyle = 'rgba(255,255,255,.12)'; for (let k = 0; k < 14; k++) g.fillRect(0, k * w / 14, w, w / 28);
+    g.fillStyle = '#ffffff'; g.textAlign = 'center'; g.font = `900 ${w * 0.14}px system-ui`; g.fillText('BOOMTOWN', w / 2, w * 0.5);
+    g.font = `500 ${w * 0.05}px system-ui`; g.fillText('buy streets · collect rent · don\'t go broke', w / 2, w * 0.6);
+  }, 512, 512) }),
+  ...Array(3).fill(new THREE.MeshStandardMaterial({ color: 0x2f7d4f })),
+]);
+center.position.y = -0.04; center.receiveShadow = true;
+S.scene.add(center);
+for (const [x, z, r] of [[-2.2, -2.2, 0.4], [2.3, -2, 2], [-2.1, 2.2, 4]]) loadModel('../assets/pirate/palm-bend.glb').then((m) => { const p = fitModel(m, 1.6, 'y'); p.position.set(x, 0, z); p.rotation.y = r; S.scene.add(p); });
+
+// ---------- tokens, dice, houses, coins ----------
+const tokens = [null, null, null, null];
+['boat-speed-a', 'boat-tug-a', 'boat-sail-a', 'boat-fishing-small'].forEach((name, k) => loadModel(`../assets/boats/${name}.glb`).then((m) => {
+  const t = fitModel(m, 0.85);
+  const ring = new THREE.Mesh(new THREE.TorusGeometry(0.38, 0.06, 8, 32), new THREE.MeshStandardMaterial({ color: COLORS[k], emissive: COLORS[k], emissiveIntensity: 0.4 }));
+  ring.rotation.x = Math.PI / 2; ring.position.y = 0.03;
+  t.add(ring);
+  t.position.copy(spot(pos[k] ?? 0, k)); t.rotation.y = -Math.PI / 2;
+  t.visible = k < players;
+  S.scene.add(t);
+  tokens[k] = t;
+}));
+const DICE_AT = [new V3(-0.5, 0.1, 0.9), new V3(0.5, 0.1, 0.9)];
+const dice = [makeDie(), makeDie()];
+dice.forEach((d, k) => { d.position.copy(DICE_AT[k]).setY(0.4); S.scene.add(d); }); // always on the table: click them to roll
+const houses = new THREE.Group(), houseAt = new Map();
+S.scene.add(houses);
+const coinGeo = new THREE.CylinderGeometry(0.13, 0.13, 0.04, 20), coinMat = new THREE.MeshStandardMaterial({ color: 0xf5c542, metalness: 0.9, roughness: 0.25 });
+function coins(from, to, amount) {
+  const n = Math.max(1, Math.min(12, Math.round(amount))); // a whole number of coins, whatever the amount
+  return Promise.all([...Array(n)].map((_, k) => new Promise((r) => setTimeout(() => {
+    const c = new THREE.Mesh(coinGeo, coinMat);
+    c.castShadow = true;
+    S.scene.add(c);
+    S.tween(c, 0.7, (t) => { c.position.lerpVectors(from, to, t); c.position.y += Math.sin(Math.PI * t) * 2; c.rotation.x = t * 12; }, () => { S.scene.remove(c); r(); });
+  }, k * 70))));
+}
+const tokenAt = (k) => (tokens[k] ? tokens[k].position.clone().setY(0.6) : spot(pos[k], k));
+
+let queue = Promise.resolve(), gen = 0, animating = 0;
+function show(p, roll, steps, fx) {
+  const g = gen;
+  animating++; refresh();
+  queue = queue.then(async () => {
+    if (g !== gen) return;
+    await Promise.all(roll.map((v, k) => rollDie(S, dice[k], v, new V3(-0.5 + k * 1, 0.1, 0.9))));
+    if (tokens[p]) await walk(S, tokens[p], steps.map((i) => spot(i, p)), { height: 0.5, step: 0.2, face: true });
+    for (const [kind, who, amount, other] of fx) {
+      if (g !== gen) return;
+      if (kind === 'bonus') { burst(S, tokenAt(who), { color: 0xf5c542, count: 20, speed: 3 }); await coins(new V3(0, 4, 0), tokenAt(who), amount / 25); }
+      if (kind === 'pay') await coins(tokenAt(who), new V3(0, 0.3, 0), amount / 25);
+      if (kind === 'rent') await coins(tokenAt(who), tokenAt(other), amount / 5);
+    }
+  }).catch((e) => console.error(e)).finally(() => { if (g === gen) animating = Math.max(0, animating - 1); refresh(); });
+}
+// a player who goes broke capsizes, and their houses shrink away
+function showBroke(p, streets) {
+  queue = queue.then(async () => {
+    for (const i of streets) { const h = houseAt.get(i); houseAt.delete(i); if (h) S.tween(h, 0.5, (t) => h.scale.setScalar(1 - t), () => houses.remove(h)); }
+    const t = tokens[p];
+    if (t) await new Promise((r) => S.tween(t, 1.2, (k) => { t.rotation.z = k * 1.5; t.position.y = 0.12 - k * 0.1; }, r));
+  }).catch((e) => console.error(e));
+}
+function showBuy(p, i) {
+  queue = queue.then(() => {
+    const { x, z, rot } = tileXZ(i);
+    const house = new THREE.Group(), mat = new THREE.MeshStandardMaterial({ color: COLORS[p], roughness: 0.5 });
+    const body = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.26, 0.3), mat);
+    body.position.y = 0.13;
+    const roof = new THREE.Mesh(new THREE.ConeGeometry(0.3, 0.22, 4), new THREE.MeshStandardMaterial({ color: 0x8a2f1d }));
+    roof.position.y = 0.37; roof.rotation.y = Math.PI / 4;
+    house.add(body, roof);
+    house.traverse((o) => (o.castShadow = true));
+    const inward = new V3(0, 0, -0.55).applyAxisAngle(new V3(0, 1, 0), rot); // sits on the colour band, toward the middle
+    house.position.set(x + inward.x, 0.1, z + inward.z);
+    houses.add(house);
+    houseAt.set(i, house);
+    burst(S, house.position.clone().setY(0.5), { color: COLORS[p], count: 24, speed: 3 });
+    return new Promise((r) => S.tween(house, 0.5, (t) => house.scale.setScalar(ease.back(t)), r));
+  }).catch((e) => console.error(e));
+}
+
+// ---------- match ----------
+const $ = (id) => document.getElementById(id);
+const hex = (k) => '#' + COLORS[k].toString(16).padStart(6, '0');
+const roll = () => [1 + Math.floor(Math.random() * 6), 1 + Math.floor(Math.random() * 6)];
+let match;
+reset();
+match = createMatch({
+  game: 'property', title: 'Boomtown', names: NAMES, players: [2, 4],
+  actions: '<div class="chips" id="chips"></div><button id="roll" class="go">🎲 Roll</button><button id="buy" class="go" hidden>Buy</button><button id="skip" hidden>Skip</button>',
+  help: `<p>Sail around town, buy streets and charge rent. Everyone starts with $1500.</p>
+    <ul><li>Roll the dice (the Roll button, click the dice, or press Space) and move.</li>
+    <li>Land on a free street or ferry: buy it or skip.</li>
+    <li>Land on someone else's: pay them rent. Owning <b>both streets of a colour</b> doubles their rent; owning both ferries doubles ferry rent.</li>
+    <li><b>Fortune</b> squares give or take money. The <b>Tax Office</b> takes $100. Passing <b>Start</b> pays $200.</li>
+    <li>Go below $0 and you're out; your streets go back on sale. The last player left wins.</li></ul>`,
+  rules: {
+    apply, reset, turn: () => turn,
+    result: () => (winner === null ? null : { text: `${NAMES[winner]} is the last one standing and wins Boomtown!`, winners: [winner] }),
+    places: () => [...broke.map((s, k) => [s, players - k]), ...(winner === null ? [] : [[winner, 1]])], // first out comes last
+    describe: () => (phase === 'buy' ? `${NAMES[turn]}: buy ${SQ[pos[turn]].name} for $${SQ[pos[turn]].price}?` : `${NAMES[turn]}'s turn: roll the dice`) + (log ? ` · ${log}` : ''),
+    info: () => `<table class="stats"><tr><th>Player</th><th>Cash</th><th>On</th><th>Owns</th></tr>${cash.map((c, k) => `<tr><td><span class="dot" style="background:${hex(k)}"></span>${NAMES[k]}${out[k] ? ' (out)' : ''}</td><td>$${c}</td><td>${SQ[pos[k]].name}</td><td>${Object.keys(owner).filter((i) => owner[i] === k).map((i) => SQ[i].name).join(', ') || '–'}</td></tr>`).join('')}</table>`,
+    ai: async () => {
+      await queue;
+      if (phase === 'buy') return { buy: cash[turn] - SQ[pos[turn]].price >= 250 };
+      return { roll: roll() };
+    },
+  },
+});
+function refresh() {
+  if (!$('chips')) return;
+  $('chips').innerHTML = cash.map((c, k) => `<span class="chip${k === turn && winner === null ? ' turn' : ''}${out[k] ? ' out' : ''}"><span class="dot" style="background:${hex(k)}"></span>$${c}</span>`).join('');
+  const ready = animating === 0 && !!match?.canPlay();
+  $('roll').hidden = phase === 'buy';
+  $('buy').hidden = $('skip').hidden = phase !== 'buy';
+  $('roll').disabled = $('buy').disabled = $('skip').disabled = !ready;
+  if (phase === 'buy') $('buy').textContent = `Buy $${SQ[pos[turn]].price}`;
+}
+$('roll').onclick = () => { match.submit({ roll: roll() }); refresh(); };
+$('buy').onclick = () => { match.submit({ buy: true }); refresh(); };
+$('skip').onclick = () => { match.submit({ buy: false }); refresh(); };
+const canRoll = () => !$('roll').hidden && !$('roll').disabled;
+S.onClick((e) => { if (canRoll() && S.pick(e, dice)) $('roll').click(); });
+S.onHover((e) => (S.canvas.style.cursor = canRoll() && S.pick(e, dice) ? 'pointer' : ''));
+addEventListener('keydown', (e) => { if (e.code === 'Space' && !e.target.closest('button, input, dialog')) { e.preventDefault(); if (canRoll()) $('roll').click(); } });
+setInterval(refresh, 300);
+refresh();
+</script>
+</body>
+</html>

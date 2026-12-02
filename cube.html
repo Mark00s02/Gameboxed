@@ -1,0 +1,357 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Cube</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: radial-gradient(circle at 50% 40%, #2b303c, #0d0f14); font-family: system-ui, sans-serif; color: #e8e8ea; }
+  canvas { display: block; touch-action: none; }
+  #back { position: fixed; top: 14px; left: 16px; z-index: 1; color: #9fb6e0; text-decoration: none; font-size: 14px; }
+  #back:hover { text-decoration: underline; }
+  #hint { position: fixed; top: 18px; width: 100%; text-align: center; opacity: .6; font-size: 14px; pointer-events: none; }
+  #ui { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); display: flex; gap: 8px; align-items: center; background: rgba(20,22,28,.72); backdrop-filter: blur(8px); padding: 8px; border-radius: 14px; }
+  button { font: inherit; color: inherit; background: #2c313c; border: 0; border-radius: 9px; padding: 9px 16px; cursor: pointer; }
+  button:hover { background: #3a4150; }
+  button:focus-visible { outline: 2px solid #8ab4ff; }
+  button:disabled { opacity: .4; cursor: default; }
+  #stats { padding: 0 10px; font-variant-numeric: tabular-nums; min-width: 130px; text-align: center; }
+  #win { position: fixed; top: 38%; width: 100%; text-align: center; font-size: 44px; font-weight: 700; pointer-events: none; opacity: 0; transition: opacity .5s; text-shadow: 0 4px 24px #000; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://unpkg.com/three@0.170.0/build/three.module.js",
+  "three/addons/": "https://unpkg.com/three@0.170.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<a id="back" href="./">← All games</a>
+<div id="hint">Drag a sticker to turn a layer · drag the background to tumble the cube · keys: W top · S bottom · A left · D right · Q front · E back · Z/X/C middle layers (hold Space or Shift = reverse)</div>
+<div id="win" role="status" aria-live="polite"></div>
+<div id="ui">
+  <button id="scramble">Scramble</button>
+  <button id="undo">Undo</button>
+  <button id="solve">Solve</button>
+  <button id="reset">Reset</button>
+  <span id="stats">0 moves · 0:00</span>
+</div>
+<script type="module">
+import * as THREE from 'three';
+import { TrackballControls } from 'three/addons/controls/TrackballControls.js';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+
+const V3 = THREE.Vector3, Q = Math.PI / 2, $ = (id) => document.getElementById(id);
+
+// ---------- renderer / camera ----------
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+document.body.prepend(renderer.domElement);
+const canvas = renderer.domElement;
+
+const scene = new THREE.Scene();
+scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.45;
+const sun = new THREE.DirectionalLight(0xffffff, 0.9);
+sun.position.set(5, 10, 7);
+scene.add(sun);
+
+const camera = new THREE.PerspectiveCamera(35, 1, 0.1, 100);
+camera.position.set(6, 5, 7.5);
+
+function resize() {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+}
+addEventListener('resize', resize);
+resize();
+
+// ---------- the cube: 27 cubies, each with stickers on its outside faces ----------
+const AX = [new V3(1, 0, 0), new V3(0, 1, 0), new V3(0, 0, 1)];
+const FACE_COLORS = [[0xc41e3a, 0xff6a00], [0xffffff, 0xffd500], [0x009e60, 0x0051ba]]; // [axis][+,-]: R/L, U/D, F/B
+const cube = new THREE.Group();
+const pivot = new THREE.Group();
+scene.add(cube);
+cube.add(pivot);
+
+const bodyGeo = new RoundedBoxGeometry(0.97, 0.97, 0.97, 3, 0.1);
+const bodyMat = new THREE.MeshStandardMaterial({ color: 0x111215, roughness: 0.45 });
+const stickerGeo = new RoundedBoxGeometry(0.82, 0.82, 0.04, 2, 0.08);
+const stickerMats = FACE_COLORS.map((pair) => pair.map((color) => new THREE.MeshPhysicalMaterial({ color, roughness: 0.25, clearcoat: 0.6, clearcoatRoughness: 0.2 })));
+
+const cubies = [], stickers = [];
+for (let x = -1; x <= 1; x++) for (let y = -1; y <= 1; y++) for (let z = -1; z <= 1; z++) {
+  const c = new THREE.Mesh(bodyGeo, bodyMat);
+  c.position.set(x, y, z);
+  c.userData.home = c.position.clone();
+  [x, y, z].forEach((v, a) => {
+    if (v === 0) return;
+    const n = AX[a].clone().multiplyScalar(v);
+    const s = new THREE.Mesh(stickerGeo, stickerMats[a][v > 0 ? 0 : 1]);
+    s.position.copy(n).multiplyScalar(0.48);
+    s.quaternion.setFromUnitVectors(new V3(0, 0, 1), n);
+    s.userData = { normal: n, color: `${a}${v}` };
+    c.add(s);
+    stickers.push(s);
+  });
+  cube.add(c);
+  cubies.push(c);
+}
+
+// ---------- layer turns ----------
+let turn = null;      // { axis, layer, angle, anim?: { from, to, t, dur, record } }
+const queue = [];     // pending animated turns (scramble, undo)
+const history = [];
+const m4 = new THREE.Matrix4();
+
+function startTurn(axis, layer) {
+  pivot.quaternion.identity();
+  pivot.updateMatrixWorld();
+  for (const c of cubies) if (Math.round(c.position.dot(axis)) === layer) pivot.attach(c);
+  turn = { axis, layer, angle: 0 };
+}
+
+// Snap the layer to an exact quarter turn and hand the cubies back to the cube, so float error never builds up.
+function bake(quarters) {
+  pivot.quaternion.setFromAxisAngle(turn.axis, quarters * Q);
+  pivot.updateMatrixWorld();
+  for (const c of [...pivot.children]) {
+    cube.attach(c);
+    c.position.round();
+    m4.makeRotationFromQuaternion(c.quaternion);
+    for (let i = 0; i < 16; i++) m4.elements[i] = Math.round(m4.elements[i]);
+    c.quaternion.setFromRotationMatrix(m4);
+  }
+  pivot.quaternion.identity();
+  turn = null;
+}
+
+function solved() {
+  const seen = {};
+  for (const s of stickers) {
+    const n = s.userData.normal.clone().applyQuaternion(s.parent.quaternion).round();
+    const k = `${n.x},${n.y},${n.z}`;
+    if ((seen[k] ??= s.userData.color) !== s.userData.color) return false;
+  }
+  return true;
+}
+
+// self-check: four quarter turns of one layer bring the cube back
+startTurn(AX[0], 1); bake(1);
+console.assert(!solved(), 'one turn should scramble');
+startTurn(AX[0], 1); bake(3);
+console.assert(solved(), 'R then R\' x3 should be solved');
+
+// Every turn since the cube was last solved, merged as it goes, so Solve can play it backwards.
+// shortcut: Solve rewinds the moves instead of finding a short solution; swap in a Kociemba solver (e.g. cubejs) for an efficient one.
+const trail = [];
+function log(mv) {
+  const last = trail.at(-1);
+  if (last && last.axis === mv.axis && last.layer === mv.layer) { trail.pop(); mv = { ...mv, q: last.q + mv.q }; }
+  const q = ((mv.q % 4) + 4) % 4;
+  if (q) trail.push({ ...mv, q: q === 3 ? -1 : q });
+}
+log({ axis: AX[0], layer: 1, q: 1 }); log({ axis: AX[0], layer: 1, q: -1 });
+console.assert(trail.length === 0, 'a turn and its reverse should cancel in the log');
+
+const ease = (t) => 1 - (1 - t) ** 3;
+const busy = () => !!turn || queue.length > 0;
+
+function animateTurn(toQuarters, dur, record) {
+  turn.anim = { from: turn.angle, to: toQuarters * Q, t: 0, dur, record };
+}
+
+function stepTurn(dt) {
+  if (!turn && queue.length) {
+    const mv = queue.shift();
+    startTurn(mv.axis, mv.layer);
+    animateTurn(mv.q, mv.dur, mv.record);
+  }
+  if (!turn) return;
+  const a = turn.anim;
+  if (a) {
+    a.t = Math.min(1, a.t + dt / a.dur);
+    turn.angle = THREE.MathUtils.lerp(a.from, a.to, ease(a.t));
+  }
+  pivot.quaternion.setFromAxisAngle(turn.axis, turn.angle);
+  if (a && a.t === 1) {
+    const q = Math.round(a.to / Q), { axis, layer } = turn;
+    bake(q);
+    if (a.record === 'solve') { if (!queue.length) showWin('Solved by the computer'); }
+    else {
+      log({ axis, layer, q });
+      if (a.record && ((q % 4) + 4) % 4) onMove({ axis, layer, q }, a.record);
+    }
+    updateUI();
+  }
+}
+
+// ---------- game state ----------
+let scrambled = false, startedAt = null, elapsed = 0;
+
+function onMove(mv, record) {
+  if (record === 'undo') history.pop(); else history.push(mv);
+  if (scrambled && startedAt === null) startedAt = performance.now();
+  if (scrambled && solved()) {
+    scrambled = false;
+    elapsed = performance.now() - startedAt;
+    startedAt = null;
+    showWin(`Solved! ${history.length} moves · ${fmt(elapsed)}`);
+  }
+  updateUI();
+}
+
+const fmt = (ms) => { const s = Math.floor(ms / 1000); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+function updateUI() {
+  const t = startedAt !== null ? performance.now() - startedAt : elapsed;
+  $('stats').textContent = `${history.length} moves · ${fmt(t)}`;
+  $('undo').disabled = !history.length;
+  $('solve').disabled = !trail.length;
+}
+function showWin(text) {
+  $('win').textContent = text;
+  $('win').style.opacity = 1;
+  setTimeout(() => ($('win').style.opacity = 0), 3500);
+}
+
+$('scramble').onclick = () => {
+  if (busy() || grab) return;
+  history.length = 0; elapsed = 0; startedAt = null;
+  let last = -1;
+  for (let i = 0; i < 25; i++) {
+    let a; do a = Math.floor(Math.random() * 3); while (a === last);
+    last = a;
+    queue.push({ axis: AX[a], layer: [-1, 0, 1][Math.floor(Math.random() * 3)], q: [1, -1, 2][Math.floor(Math.random() * 3)], dur: 0.11, record: false });
+  }
+  scrambled = true;
+  updateUI();
+};
+$('undo').onclick = () => {
+  if (busy() || grab || !history.length) return;
+  const mv = history[history.length - 1];
+  queue.push({ axis: mv.axis, layer: mv.layer, q: -mv.q, dur: 0.22, record: 'undo' }); // pops history instead of pushing
+};
+$('reset').onclick = () => {
+  if (busy() || grab) return;
+  for (const c of cubies) { c.position.copy(c.userData.home); c.quaternion.identity(); }
+  history.length = 0; trail.length = 0; scrambled = false; startedAt = null; elapsed = 0;
+  updateUI();
+};
+$('solve').onclick = () => {
+  if (busy() || grab || !trail.length) return;
+  const dur = Math.min(0.2, 8 / trail.length); // long rewinds speed up so they finish in about 8s
+  for (const mv of trail.reverse()) queue.push({ ...mv, q: -mv.q, dur, record: 'solve' });
+  trail.length = 0; history.length = 0; scrambled = false; startedAt = null; elapsed = 0;
+  updateUI();
+};
+
+// ---------- pointer: drag stickers to turn layers ----------
+// Registered before OrbitControls so a grab on the cube can stop the orbit from starting.
+const ray = new THREE.Raycaster(), ptr = new THREE.Vector2();
+let grab = null;
+
+function pick(e) {
+  ptr.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
+  ray.setFromCamera(ptr, camera);
+  return ray.intersectObjects(cubies, true)[0];
+}
+function toScreen(v) {
+  const p = v.clone().project(camera);
+  return new THREE.Vector2((p.x + 1) / 2 * innerWidth, (1 - p.y) / 2 * innerHeight);
+}
+// how many screen pixels the grabbed point moves per radian of turning about `axis`
+function screenRate(axis, p) {
+  const step = axis.clone().cross(p).multiplyScalar(0.01);
+  return toScreen(p.clone().add(step)).sub(toScreen(p)).multiplyScalar(100);
+}
+
+canvas.addEventListener('pointerdown', (e) => {
+  if (grab || busy()) return;
+  const h = pick(e);
+  if (!h) return;
+  e.stopImmediatePropagation();
+  const cubie = h.object.userData.home ? h.object : h.object.parent;
+  const n = h.face.normal.clone().transformDirection(h.object.matrixWorld);
+  const i = [0, 1, 2].reduce((b, k) => (Math.abs(n.getComponent(k)) > Math.abs(n.getComponent(b)) ? k : b), 0);
+  grab = { cubie, normal: AX[i], p: h.point.clone(), x: e.clientX, y: e.clientY, id: e.pointerId, axis: null, w: 0, lastA: 0, lastT: performance.now() };
+  controls.enabled = false;
+  canvas.setPointerCapture(e.pointerId);
+  canvas.style.cursor = 'grabbing';
+});
+
+canvas.addEventListener('pointermove', (e) => {
+  if (!grab) { canvas.style.cursor = pick(e) ? 'grab' : ''; return; }
+  if (e.pointerId !== grab.id) return;
+  const dx = e.clientX - grab.x, dy = e.clientY - grab.y;
+  if (!grab.axis) {
+    if (Math.hypot(dx, dy) < 6) return;
+    let best = -1;
+    for (const a of AX) {
+      if (a === grab.normal) continue;
+      const r = screenRate(a, grab.p);
+      const score = Math.abs((dx * r.x + dy * r.y) / (r.length() || 1));
+      if (score > best) { best = score; grab.axis = a; grab.rate = r; }
+    }
+    startTurn(grab.axis, Math.round(grab.cubie.position.dot(grab.axis)));
+  }
+  turn.angle = (dx * grab.rate.x + dy * grab.rate.y) / grab.rate.lengthSq();
+  const now = performance.now(), dt = Math.max(1, now - grab.lastT) / 1000;
+  grab.w = 0.6 * grab.w + 0.4 * (turn.angle - grab.lastA) / dt;
+  grab.lastA = turn.angle; grab.lastT = now;
+});
+
+function release(e) {
+  if (!grab || e.pointerId !== grab.id) return;
+  if (grab.axis) {
+    const w = performance.now() - grab.lastT > 90 ? 0 : grab.w; // a held-still release has no flick
+    let q = Math.round((turn.angle + w * 0.09) / Q);
+    q = THREE.MathUtils.clamp(q, Math.round(turn.angle / Q) - 1, Math.round(turn.angle / Q) + 1);
+    animateTurn(q, 0.12 + 0.1 * Math.min(1, Math.abs(q * Q - turn.angle) / Q), true);
+  }
+  grab = null;
+  controls.enabled = true;
+  canvas.style.cursor = '';
+}
+canvas.addEventListener('pointerup', release);
+canvas.addEventListener('pointercancel', release);
+
+// ---------- view: trackball has no fixed "up", so any face can be turned to the top ----------
+const controls = new TrackballControls(camera, canvas);
+Object.assign(controls, { rotateSpeed: 3, zoomSpeed: 1, noPan: true, dynamicDampingFactor: 0.12, minDistance: 6, maxDistance: 20, keys: [] }); // keys: [] frees A/S/D from the trackball
+addEventListener('resize', () => controls.handleResize());
+
+// ---------- keyboard, one hand: W/A/S/D/Q/E turn the face on that side of the screen right now, Z/X/C the middle layers ----------
+// e.code is the physical key, so the layout stays in the same place on AZERTY etc.
+const FACE_KEYS = { KeyD: [0, 1], KeyA: [0, -1], KeyW: [1, 1], KeyS: [1, -1], KeyQ: [2, 1], KeyE: [2, -1],
+  KeyZ: [0, -1, true], KeyX: [1, -1, true], KeyC: [2, 1, true] }; // [camera basis column, sign, middle?]; middles turn the same way as A / S / Q
+let spaceHeld = false;
+const onSpace = (e) => { if (e.code !== 'Space') return false; spaceHeld = e.type === 'keydown'; e.preventDefault(); return true; }; // preventDefault: Space must not click a focused button
+addEventListener('keyup', onSpace);
+const camBasis = [new V3(), new V3(), new V3()];
+addEventListener('keydown', (e) => {
+  if (onSpace(e)) return;
+  const k = FACE_KEYS[e.code];
+  if (!k || grab || e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+  camera.matrixWorld.extractBasis(...camBasis); // right, up, toward the viewer
+  const dir = camBasis[k[0]].clone().multiplyScalar(k[1]);
+  const axis = AX.reduce((b, a) => (Math.abs(a.dot(dir)) > Math.abs(b.dot(dir)) ? a : b));
+  const side = Math.sign(axis.dot(dir)); // which layer: +1 or -1 along that cube axis
+  queue.push({ axis, layer: k[2] ? 0 : side, q: e.shiftKey || spaceHeld ? side : -side, dur: 0.16, record: true }); // clockwise seen from outside that face
+});
+
+// ---------- loop ----------
+const clock = new THREE.Clock();
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(clock.getDelta(), 0.05);
+  stepTurn(dt);
+  controls.update();
+  if (startedAt !== null) updateUI();
+  renderer.render(scene, camera);
+});
+updateUI();
+</script>
+</body>
+</html>

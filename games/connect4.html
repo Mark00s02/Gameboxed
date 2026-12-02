@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Connect Four</title>
+<link rel="stylesheet" href="common.css">
+<script type="importmap">
+{ "imports": { "three": "https://unpkg.com/three@0.170.0/build/three.module.js", "three/addons/": "https://unpkg.com/three@0.170.0/examples/jsm/" } }
+</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { createScene, createMatch, ease } from './common.js';
+
+const COLS = 7, ROWS = 6, GAP = 1.1, BASE = 0.9;
+const S = createScene({ camera: [2, 6, 17], target: [0, 4, 0], minDistance: 9, maxDistance: 30 });
+const NAMES = ['Red', 'Yellow'], COLORS = [0xd8343a, 0xf2c230];
+
+// ---------- rules ----------
+const grid = Array.from({ length: COLS }, () => []); // grid[c][r], bottom row first
+let turn = 0, result = null, filled = 0;
+
+function wins(c, r, p) {
+  for (const [dc, dr] of [[1, 0], [0, 1], [1, 1], [1, -1]]) {
+    let n = 1;
+    for (const s of [1, -1]) for (let k = 1; grid[c + s * k * dc]?.[r + s * k * dr] === p; k++) n++;
+    if (n >= 4) return true;
+  }
+  return false;
+}
+
+// Computer: alpha-beta search 7 moves ahead; positions scored by open windows of four.
+const ORDER = [3, 2, 4, 1, 5, 0, 6], W = [0, 1, 5, 40];
+function score(p) {
+  let v = 0;
+  for (let c = 0; c < COLS; c++) for (let r = 0; r < ROWS; r++) for (const [dc, dr] of [[1, 0], [0, 1], [1, 1], [1, -1]]) {
+    const ec = c + 3 * dc, er = r + 3 * dr;
+    if (ec >= COLS || er < 0 || er >= ROWS) continue;
+    let mine = 0, theirs = 0;
+    for (let k = 0; k < 4; k++) { const x = grid[c + k * dc][r + k * dr]; if (x === p) mine++; else if (x === 1 - p) theirs++; }
+    if (!theirs) v += W[mine]; else if (!mine) v -= W[theirs];
+  }
+  return v + grid[3].filter((x) => x === p).length * 3;
+}
+function negamax(depth, alpha, beta, p, n) {
+  if (n === COLS * ROWS) return 0;
+  if (!depth) return score(p);
+  let best = -Infinity;
+  for (const c of ORDER) {
+    const r = grid[c].length;
+    if (r >= ROWS) continue;
+    grid[c].push(p);
+    const v = wins(c, r, p) ? 100000 + depth : -negamax(depth - 1, -beta, -alpha, 1 - p, n + 1);
+    grid[c].pop();
+    if (v > best) best = v;
+    if (v > alpha) alpha = v;
+    if (alpha >= beta) break;
+  }
+  return best;
+}
+function aiMove() {
+  let best = null, bestV = -Infinity;
+  for (const c of ORDER) {
+    if (grid[c].length >= ROWS) continue;
+    const r = grid[c].length;
+    grid[c].push(turn);
+    const v = wins(c, r, turn) ? Infinity : -negamax(6, -Infinity, -bestV, 1 - turn, filled + 1);
+    grid[c].pop();
+    if (v > bestV) { bestV = v; best = c; }
+  }
+  return best;
+}
+
+// ---------- the 3D frame: a blue panel with 42 holes, on two feet ----------
+const W2 = COLS * GAP / 2 + 0.25, H = ROWS * GAP + 0.5;
+const slot = (c, r) => new THREE.Vector3((c - 3) * GAP, BASE + 0.25 + (r + 0.5) * GAP, 0);
+const shape = new THREE.Shape().moveTo(-W2, 0).lineTo(W2, 0).lineTo(W2, H).lineTo(-W2, H).lineTo(-W2, 0);
+for (let c = 0; c < COLS; c++) for (let r = 0; r < ROWS; r++) {
+  const p = slot(c, r);
+  shape.holes.push(new THREE.Path().absarc(p.x, p.y - BASE, 0.42, 0, Math.PI * 2, true));
+}
+const frameMat = new THREE.MeshPhysicalMaterial({ color: 0x1f56c9, roughness: 0.35, clearcoat: 0.8 });
+for (const z of [-0.22, 0.22]) { // two thin faces, so the discs show in the gap between them
+  const panel = new THREE.Mesh(new THREE.ExtrudeGeometry(shape, { depth: 0.12, bevelEnabled: true, bevelSize: 0.04, bevelThickness: 0.04, curveSegments: 24 }), frameMat);
+  panel.position.set(0, BASE, z - 0.06);
+  panel.castShadow = panel.receiveShadow = true;
+  S.scene.add(panel);
+}
+for (const x of [-W2, W2]) {
+  const side = new THREE.Mesh(new THREE.BoxGeometry(0.22, H, 0.56), frameMat);
+  side.position.set(x, BASE + H / 2, 0);
+  const foot = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.25, 2.4), frameMat);
+  foot.position.set(x, 0.12, 0);
+  const leg = new THREE.Mesh(new THREE.BoxGeometry(0.22, BASE, 0.4), frameMat);
+  leg.position.set(x, BASE / 2, 0);
+  for (const m of [side, foot, leg]) { m.castShadow = true; S.scene.add(m); }
+}
+
+// columns you can click, and a ghost disc showing where yours would go
+const columns = [];
+for (let c = 0; c < COLS; c++) {
+  const col = new THREE.Mesh(new THREE.BoxGeometry(GAP, H + 1.5, 1), new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false }));
+  col.position.set((c - 3) * GAP, BASE + (H + 1.5) / 2, 0);
+  col.userData.col = c;
+  S.scene.add(col);
+  columns.push(col);
+}
+const discGeo = new THREE.CylinderGeometry(0.44, 0.44, 0.2, 40);
+discGeo.rotateX(Math.PI / 2);
+const discMats = COLORS.map((color) => new THREE.MeshPhysicalMaterial({ color, roughness: 0.3, clearcoat: 1, emissive: color, emissiveIntensity: 0 }));
+const ghost = new THREE.Mesh(discGeo, new THREE.MeshStandardMaterial({ transparent: true, opacity: 0.45 }));
+ghost.visible = false;
+S.scene.add(ghost);
+const discs = [];
+
+function apply(c) {
+  if (!Number.isInteger(c) || c < 0 || c >= COLS || grid[c].length >= ROWS || result) return false;
+  const r = grid[c].length, p = turn;
+  grid[c].push(p);
+  filled++;
+  const disc = new THREE.Mesh(discGeo, discMats[p].clone());
+  disc.castShadow = true;
+  const to = slot(c, r), fromY = BASE + H + 0.9;
+  disc.position.set(to.x, fromY, 0);
+  disc.userData.cell = [c, r];
+  S.scene.add(disc);
+  discs.push(disc);
+  S.tween(disc, 0.35 + 0.06 * (ROWS - r), (t) => (disc.position.y = fromY + (to.y - fromY) * ease.bounce(t)));
+  if (wins(c, r, p)) { result = { winner: p }; highlight(c, r, p); }
+  else if (filled === COLS * ROWS) result = { winner: null };
+  turn = 1 - p;
+  ghost.visible = false;
+  return true;
+}
+function highlight(c, r, p) {
+  for (const [dc, dr] of [[1, 0], [0, 1], [1, 1], [1, -1]]) {
+    const cells = [[c, r]];
+    for (const s of [1, -1]) for (let k = 1; grid[c + s * k * dc]?.[r + s * k * dr] === p; k++) cells.push([c + s * k * dc, r + s * k * dr]);
+    if (cells.length < 4) continue;
+    for (const d of discs) if (cells.some(([x, y]) => d.userData.cell[0] === x && d.userData.cell[1] === y))
+      S.tween('glow' + d.id, 1.6, (t) => (d.material.emissiveIntensity = 0.5 * Math.sin(t * Math.PI * 4) ** 2), () => (d.material.emissiveIntensity = 0.25));
+  }
+}
+function reset() {
+  for (const d of discs) S.scene.remove(d);
+  discs.length = 0;
+  for (const col of grid) col.length = 0;
+  turn = 0; result = null; filled = 0;
+}
+
+const match = createMatch({
+  game: 'connect4', title: 'Connect Four', names: NAMES,
+  help: `<p>Take turns dropping discs into the columns. Discs fall to the lowest free space.</p>
+    <ul><li>Click a column to drop your disc there.</li><li>First to line up <b>four</b> in a row, across, up or diagonally, wins.</li></ul>`,
+  rules: {
+    apply, reset, turn: () => turn, ai: aiMove,
+    result: () => result && { text: result.winner === null ? 'Draw, the board is full' : `${NAMES[result.winner]} wins!`, winners: result.winner === null ? [] : [result.winner] },
+  },
+});
+
+S.onHover((e) => {
+  const h = match.canPlay() ? S.pick(e, columns) : null, c = h?.object.userData.col;
+  ghost.visible = c !== undefined && grid[c].length < ROWS;
+  if (ghost.visible) { ghost.position.set((c - 3) * GAP, BASE + H + 0.9, 0); ghost.material.color.setHex(COLORS[turn]); }
+  S.canvas.style.cursor = ghost.visible ? 'pointer' : '';
+});
+S.onClick((e) => { const h = S.pick(e, columns); if (h) match.submit(h.object.userData.col); });
+</script>
+</body>
+</html>

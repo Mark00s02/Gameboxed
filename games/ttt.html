@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tic-tac-toe 4×4×4</title>
+<link rel="stylesheet" href="common.css">
+<script type="importmap">
+{ "imports": { "three": "https://unpkg.com/three@0.170.0/build/three.module.js", "three/addons/": "https://unpkg.com/three@0.170.0/examples/jsm/" } }
+</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { createScene, createMatch, ease } from './common.js';
+
+const N = 4, GAP = 1.15, LEVEL = 1.5;
+const S = createScene({ camera: [7, 9, 10], target: [0, 2.2, 0], minDistance: 8, maxDistance: 26 });
+const COLORS = [0xe04848, 0x3d8bff];
+
+// ---------- rules: 64 cells, i = x + 4z + 16y, four in a row along any of the 76 lines ----------
+const LINES = [];
+for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
+  const d = [dx, dy, dz], first = d.find((v) => v);
+  if (!first || first < 0) continue; // each direction once
+  for (let x = 0; x < N; x++) for (let y = 0; y < N; y++) for (let z = 0; z < N; z++) {
+    const end = [x + 3 * dx, y + 3 * dy, z + 3 * dz];
+    if (end.some((v) => v < 0 || v >= N)) continue;
+    LINES.push([0, 1, 2, 3].map((k) => (x + k * dx) + N * (z + k * dz) + N * N * (y + k * dy)));
+  }
+}
+console.assert(LINES.length === 76, '4x4x4 has 76 winning lines');
+
+const board = Array(64).fill(-1);
+let turn = 0, result = null;
+const cellPos = (i) => new THREE.Vector3(((i % N) - 1.5) * GAP, Math.floor(i / 16) * LEVEL + 0.12, (Math.floor(i / N) % N - 1.5) * GAP);
+
+function check() {
+  for (const l of LINES) if (board[l[0]] >= 0 && l.every((i) => board[i] === board[l[0]])) return { winner: board[l[0]], line: l };
+  return board.includes(-1) ? null : { winner: null };
+}
+
+// Computer: score each empty cell by the lines through it that are still open; finishing four or blocking three dominates.
+const OWN = [1, 5, 40, 10000], THEIRS = [1, 4, 30, 2000];
+function aiMove() {
+  let best = -1, bestV = -1;
+  for (let i = 0; i < 64; i++) {
+    if (board[i] !== -1) continue;
+    let v = Math.random();
+    for (const l of LINES) {
+      if (!l.includes(i)) continue;
+      const mine = l.filter((j) => board[j] === turn).length, theirs = l.filter((j) => board[j] === 1 - turn).length;
+      if (!theirs) v += OWN[mine];
+      if (!mine) v += THEIRS[theirs];
+    }
+    if (v > bestV) { bestV = v; best = i; }
+  }
+  return best;
+}
+
+// ---------- the 3D board: four glass levels ----------
+const glass = new THREE.MeshPhysicalMaterial({ color: 0x9fc3ff, transparent: true, opacity: 0.18, roughness: 0.1, metalness: 0, depthWrite: false });
+const tileMat = new THREE.MeshStandardMaterial({ color: 0xffffff, transparent: true, opacity: 0.08, depthWrite: false });
+const hoverMat = new THREE.MeshStandardMaterial({ color: 0xffffff, transparent: true, opacity: 0.35, depthWrite: false });
+const rods = new THREE.MeshStandardMaterial({ color: 0x8890a0, metalness: 0.8, roughness: 0.3 });
+for (let y = 0; y < N; y++) {
+  const plate = new THREE.Mesh(new RoundedBoxGeometry(N * GAP + 0.3, 0.06, N * GAP + 0.3, 2, 0.03), glass);
+  plate.position.y = y * LEVEL;
+  plate.renderOrder = 1;
+  S.scene.add(plate);
+}
+for (const [x, z] of [[-1, -1], [-1, 1], [1, -1], [1, 1]]) {
+  const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, (N - 1) * LEVEL + 0.4), rods);
+  rod.position.set(x * (N * GAP / 2 + 0.1), (N - 1) * LEVEL / 2, z * (N * GAP / 2 + 0.1));
+  rod.castShadow = true;
+  S.scene.add(rod);
+}
+const tiles = [];
+for (let i = 0; i < 64; i++) {
+  const t = new THREE.Mesh(new RoundedBoxGeometry(GAP - 0.12, 0.02, GAP - 0.12, 2, 0.01), tileMat);
+  t.position.copy(cellPos(i)).setY(cellPos(i).y - 0.08);
+  t.userData.cell = i;
+  t.renderOrder = 2;
+  S.scene.add(t);
+  tiles.push(t);
+}
+
+// X: two crossed bars, O: a ring
+const xGeo = new RoundedBoxGeometry(0.85, 0.18, 0.2, 2, 0.06), oGeo = new THREE.TorusGeometry(0.32, 0.09, 16, 40);
+const mats = COLORS.map((color) => new THREE.MeshPhysicalMaterial({ color, roughness: 0.3, clearcoat: 1, emissive: color, emissiveIntensity: 0 }));
+const pieces = [];
+function makePiece(p) {
+  const g = new THREE.Group();
+  if (p === 0) for (const r of [Math.PI / 4, -Math.PI / 4]) { const b = new THREE.Mesh(xGeo, mats[0].clone()); b.rotation.y = r; g.add(b); }
+  else { const o = new THREE.Mesh(oGeo, mats[1].clone()); o.rotation.x = Math.PI / 2; g.add(o); }
+  g.traverse((o) => (o.castShadow = true));
+  return g;
+}
+
+function apply(i) {
+  if (!Number.isInteger(i) || i < 0 || i > 63 || board[i] !== -1 || result) return false;
+  board[i] = turn;
+  const piece = makePiece(turn), to = cellPos(i);
+  piece.position.copy(to);
+  S.scene.add(piece);
+  pieces.push(piece);
+  S.tween(piece, 0.35, (t) => { piece.scale.setScalar(ease.back(t)); piece.position.y = to.y + (1 - ease.out(t)) * 0.6; });
+  turn = 1 - turn;
+  result = check();
+  if (result?.line) for (const j of result.line) glow(j);
+  return true;
+}
+function glow(i) {
+  const p = pieces.find((p) => p.position.distanceTo(cellPos(i)) < 0.01);
+  S.tween('glow' + i, 1.2, (t) => p?.traverse((o) => o.material && (o.material.emissiveIntensity = 0.6 * Math.sin(t * Math.PI * 3) ** 2 + 0.2)));
+}
+function reset() {
+  for (const p of pieces) S.scene.remove(p);
+  pieces.length = 0;
+  board.fill(-1);
+  turn = 0; result = null;
+}
+
+const match = createMatch({
+  game: 'ttt', title: 'Tic-tac-toe 4×4×4', names: ['Red X', 'Blue O'],
+  help: `<p>Four boards are stacked into a 4×4×4 cube. Take turns placing your mark on any empty square.</p>
+    <ul><li>Get <b>four in a row</b> to win: along a level, straight up through the levels, or diagonally through the whole cube.</li>
+    <li>There are 76 ways to win. Drag to turn the cube and spot them.</li></ul>`,
+  rules: {
+    apply, reset, turn: () => turn, ai: aiMove,
+    result: () => result && { text: result.winner === null ? 'Draw, the cube is full' : `${['Red X', 'Blue O'][result.winner]} wins!`, winners: result.winner === null ? [] : [result.winner] },
+  },
+});
+
+let hovered = null;
+S.onHover((e) => {
+  const h = match.canPlay() ? S.pick(e, tiles) : null, t = h && board[h.object.userData.cell] === -1 ? h.object : null;
+  if (hovered) hovered.material = tileMat;
+  hovered = t;
+  if (t) t.material = hoverMat;
+  S.canvas.style.cursor = t ? 'pointer' : '';
+});
+S.onClick((e) => { const h = S.pick(e, tiles); if (h) match.submit(h.object.userData.cell); });
+</script>
+</body>
+</html>

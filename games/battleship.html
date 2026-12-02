@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sea Battle</title>
+<link rel="stylesheet" href="common.css">
+<script type="importmap">
+{ "imports": { "three": "https://unpkg.com/three@0.170.0/build/three.module.js", "three/addons/": "https://unpkg.com/three@0.170.0/examples/jsm/" } }
+</script>
+</head>
+<body>
+<p class="credit">Ships and cannonball: Kenney Pirate Kit (CC0)</p>
+<script type="module">
+import * as THREE from 'three';
+import { createScene, createMatch, ease, burst, loadModel, fitModel, textTexture } from './common.js';
+
+const V3 = THREE.Vector3;
+const S = createScene({ camera: [0, 17, 13], target: [0, 0, 0.8], minDistance: 10, maxDistance: 40 });
+const FLEET = [[5, 'pirate/ship-large'], [4, 'pirate/ship-medium'], [3, 'pirate/ship-small'], [3, 'pirate/ship-pirate-small'], [2, 'pirate/boat-row-large']];
+const BOARD_X = [-6, 6]; // [your fleet, enemy waters]
+const NAMES = ['Red fleet', 'Blue fleet'];
+let match;
+const me = () => match?.seat() ?? 0;
+const online = () => match?.mode() === 'online';
+
+// ---------- rules ----------
+let fleets, shots, sunk, turn, pending, winner;
+const rowOK = (a, b) => Math.floor(a / 10) === Math.floor(b / 10);
+function randomFleet() {
+  const taken = new Set(), ships = [];
+  for (const [len, model] of FLEET) {
+    for (;;) {
+      const horiz = Math.random() < 0.5, r = Math.floor(Math.random() * (horiz ? 10 : 11 - len)), c = Math.floor(Math.random() * (horiz ? 11 - len : 10));
+      const cells = [...Array(len)].map((_, k) => (r + (horiz ? 0 : k)) * 10 + c + (horiz ? k : 0));
+      if (cells.some((x) => taken.has(x))) continue;
+      cells.forEach((x) => taken.add(x));
+      ships.push({ len, cells, model, hits: new Set() });
+      break;
+    }
+  }
+  return ships;
+}
+function resolve(defender, i) {
+  const ship = fleets[defender].find((s) => s.cells.includes(i));
+  if (!ship) return { hit: false };
+  ship.hits.add(i);
+  const isSunk = ship.hits.size === ship.len;
+  return { hit: true, sunk: isSunk ? ship.cells : null, over: fleets[defender].every((s) => s.hits.size === s.len) };
+}
+function record(shooter, i, res) {
+  shots[shooter].set(i, res.hit ? 'hit' : 'miss');
+  if (res.sunk) sunk[shooter].push(res.sunk);
+  if (res.over) winner = shooter;
+  showResult(shooter, i, res);
+}
+// shooting: {shot: cell}. Online, the defender's screen answers with {result: cell, hit, sunk, over}, since only it knows its fleet.
+function apply(mv) {
+  if (Number.isInteger(mv?.shot)) {
+    const i = mv.shot, shooter = turn, d = 1 - shooter;
+    if (i < 0 || i > 99 || pending || winner !== null || shots[shooter].has(i)) return false;
+    showShot(shooter, i);
+    turn = d;
+    if (fleets[d]) {
+      const res = resolve(d, i);
+      record(shooter, i, res);
+      if (online() && d === me()) queueMicrotask(() => match.send({ result: i, hit: res.hit, sunk: res.sunk, over: res.over }));
+    } else pending = { i, shooter };
+    return true;
+  }
+  if (Number.isInteger(mv?.result) && pending && pending.i === mv.result) {
+    const okSunk = Array.isArray(mv.sunk) && mv.sunk.length <= 5 && mv.sunk.every((x) => Number.isInteger(x) && x >= 0 && x < 100) ? mv.sunk : null;
+    const { shooter } = pending;
+    pending = null;
+    record(shooter, mv.result, { hit: !!mv.hit, sunk: okSunk, over: !!mv.over }); // shortcut: trusts the other screen's answer; fine between friends on a LAN
+    return true;
+  }
+  return false;
+}
+function reset(rejoin) {
+  shots = [new Map(), new Map()]; sunk = [[], []]; turn = 0; pending = null; winner = null;
+  if (online()) {
+    if (!rejoin && match.seat() !== null) { fleets[me()] = randomFleet(); fleets[1 - me()] = null; saveFleet(); } // a new game in the room
+  } else fleets = [randomFleet(), randomFleet()];
+  clearBoards();
+  if (!online() || !rejoin) drawFleet();
+}
+const fleetKey = () => `fleet:${match.room()}:${me()}`;
+const saveFleet = () => sessionStorage.setItem(fleetKey(), JSON.stringify(fleets[me()].map((s) => s.cells)));
+function onSeat(seat) {
+  if (!online()) return;
+  fleets = [null, null];
+  if (seat !== null) {
+    const saved = JSON.parse(sessionStorage.getItem(fleetKey()) || 'null');
+    fleets[seat] = saved ? saved.map((cells, k) => ({ len: cells.length, cells, model: FLEET[k][1], hits: new Set() })) : randomFleet();
+    saveFleet();
+  }
+  drawFleet();
+}
+
+// Computer: hunt on a checkerboard, then chase hits along their line until the ship sinks.
+function aiShot() {
+  const mine = shots[1], gone = new Set(sunk[1].flat());
+  const free = (c) => c >= 0 && c < 100 && !mine.has(c);
+  const hits = [...mine].filter(([c, r]) => r === 'hit' && !gone.has(c)).map(([c]) => c);
+  let options = [];
+  for (const h of hits) for (const dir of [1, 10]) {
+    const next = (c, s) => { const n = c + s * dir; return dir === 1 && !rowOK(c, n) ? -1 : n; };
+    if (!hits.includes(next(h, 1)) && !hits.includes(next(h, -1))) continue;
+    let lo = h, hi = h;
+    while (hits.includes(next(lo, -1))) lo = next(lo, -1);
+    while (hits.includes(next(hi, 1))) hi = next(hi, 1);
+    options.push(...[next(lo, -1), next(hi, 1)].filter(free));
+  }
+  if (!options.length) for (const h of hits) options.push(...[h - 10, h + 10, h % 10 ? h - 1 : -1, h % 10 < 9 ? h + 1 : -1].filter(free));
+  if (!options.length) options = [...Array(100).keys()].filter((c) => free(c) && (Math.floor(c / 10) + c) % 2 === 0);
+  if (!options.length) options = [...Array(100).keys()].filter(free);
+  return options[Math.floor(Math.random() * options.length)];
+}
+
+// ---------- the sea ----------
+const water = new THREE.Mesh(new THREE.PlaneGeometry(60, 40, 90, 60), new THREE.MeshStandardMaterial({ color: 0x1a6aa0, roughness: 0.45, metalness: 0.05 }));
+water.rotation.x = -Math.PI / 2;
+water.receiveShadow = true;
+S.scene.add(water);
+const wp = water.geometry.attributes.position, base = wp.array.slice();
+const waveY = (x, z, t) => Math.sin(x * 0.55 + t) * 0.06 + Math.sin(z * 0.8 + t * 1.3) * 0.05;
+S.onFrame(() => {
+  const t = performance.now() / 700;
+  for (let k = 0; k < wp.count; k++) wp.setZ(k, waveY(base[k * 3], -base[k * 3 + 1], t)); // plane is rotated, so its local z is height
+  wp.needsUpdate = true;
+  water.geometry.computeVertexNormals();
+});
+const cellPos = (side, i, y = 0.05) => new V3(BOARD_X[side] + (i % 10) - 4.5, y, Math.floor(i / 10) - 4.5);
+for (const side of [0, 1]) {
+  const pts = [];
+  for (let k = 0; k <= 10; k++) {
+    pts.push(new V3(BOARD_X[side] - 5 + k, 0.12, -5), new V3(BOARD_X[side] - 5 + k, 0.12, 5));
+    pts.push(new V3(BOARD_X[side] - 5, 0.12, -5 + k), new V3(BOARD_X[side] + 5, 0.12, -5 + k));
+  }
+  S.scene.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.45 })));
+  const label = new THREE.Mesh(new THREE.PlaneGeometry(6, 0.9), new THREE.MeshBasicMaterial({ transparent: true, map: textTexture((g, w, h) => {
+    g.fillStyle = '#ffffff'; g.font = 'bold 64px system-ui'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillText(side ? 'ENEMY WATERS' : 'YOUR FLEET', w / 2, h / 2);
+  }, 512, 80) }));
+  label.rotation.x = -Math.PI / 2; label.position.set(BOARD_X[side], 0.15, -5.8);
+  S.scene.add(label);
+}
+const enemyPlane = new THREE.Mesh(new THREE.PlaneGeometry(10, 10), new THREE.MeshBasicMaterial({ visible: false }));
+enemyPlane.rotation.x = -Math.PI / 2; enemyPlane.position.set(BOARD_X[1], 0.1, 0);
+S.scene.add(enemyPlane);
+const cursor = new THREE.Mesh(new THREE.PlaneGeometry(0.94, 0.94), new THREE.MeshBasicMaterial({ color: 0xffe066, transparent: true, opacity: 0.45, depthWrite: false }));
+cursor.rotation.x = -Math.PI / 2; cursor.visible = false;
+S.scene.add(cursor);
+
+// ---------- ships and markers ----------
+const fleetGroup = new THREE.Group(), markers = new THREE.Group();
+S.scene.add(fleetGroup, markers);
+const bobbing = [];
+S.onFrame(() => { const t = performance.now() / 1000; for (const b of bobbing) if (!b.userData.sinking) { b.position.y = Math.sin(t * 1.6 + b.userData.phase) * 0.05; b.rotation.z = Math.sin(t * 1.1 + b.userData.phase) * 0.03; } });
+async function shipModel(len, cells, side, name = FLEET.find(([l]) => l === len)?.[1] ?? FLEET[2][1]) {
+  const holder = fitModel(await loadModel(`../assets/${name}.glb`), len * 0.92);
+  const a = cellPos(side, cells[0]), b = cellPos(side, cells.at(-1));
+  holder.position.copy(a).add(b).multiplyScalar(0.5).setY(0);
+  if (cells[1] - cells[0] === 1) holder.rotation.y = Math.PI / 2;
+  const box = new THREE.Group(); // outer group: bobbing/sinking; holder keeps the heading
+  box.position.copy(holder.position); holder.position.set(0, 0, 0);
+  box.add(holder);
+  box.userData = { phase: Math.random() * 6, cells };
+  bobbing.push(box);
+  return box;
+}
+let fleetGen = 0;
+async function drawFleet() {
+  const g = ++fleetGen;
+  fleetGroup.clear(); bobbing.length = 0;
+  const mine = fleets[me()];
+  if (!mine) return;
+  const ships = await Promise.all(mine.map((s) => shipModel(s.len, s.cells, 0, s.model)));
+  if (g === fleetGen) fleetGroup.add(...ships);
+}
+function clearBoards() { markers.clear(); for (const b of fleetGroup.children) { b.userData.sinking = false; b.rotation.set(0, 0, 0); } }
+
+// Visual queue: each shot plays out after the previous one.
+let queue = Promise.resolve();
+const tw = (key, d, f) => new Promise((r) => S.tween(key, d, f, r));
+const sideOf = (shooter) => (shooter === me() ? 1 : 0); // which board the shot lands on
+function showShot(shooter, i) {
+  queue = queue.then(async () => {
+    const ball = fitModel(await loadModel('../assets/pirate/cannon-ball.glb'), 0.45, 'x');
+    const from = new V3(BOARD_X[1 - sideOf(shooter)], 1.5, 6), to = cellPos(sideOf(shooter), i, 0.2);
+    S.scene.add(ball);
+    burst(S, from, { color: 0xcccccc, count: 12, speed: 2, life: 0.6, gravity: -1 }); // muzzle smoke
+    await tw(ball, 1, (t) => { ball.position.lerpVectors(from, to, t); ball.position.y += Math.sin(Math.PI * t) * 6; ball.rotation.x += 0.2; });
+    S.scene.remove(ball);
+  });
+}
+function showResult(shooter, i, res) {
+  queue = queue.then(async () => {
+    const side = sideOf(shooter), at = cellPos(side, i, 0.2);
+    if (!res.hit) {
+      burst(S, at, { color: 0xd8f1ff, count: 36, speed: 4.5, size: 0.1, life: 1 }); // splash
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(0.22, 0.07, 10, 28), new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.4 })); // white = miss, like the pegs in the paper game
+      ring.rotation.x = Math.PI / 2;
+      ring.position.copy(at).setY(0.12);
+      markers.add(ring);
+      await tw(ring, 0.5, (t) => ring.scale.setScalar(ease.back(t)));
+      return;
+    }
+    burst(S, at, { color: 0xff7a1a, count: 40, speed: 5, life: 0.9 });
+    burst(S, at, { color: 0x3a3a3a, count: 20, speed: 2.5, life: 1.4, gravity: -2, size: 0.14 }); // smoke rising
+    shake(0.35);
+    const fire = new THREE.Mesh(new THREE.ConeGeometry(0.18, 0.5, 10), new THREE.MeshBasicMaterial({ color: 0xff5a1f }));
+    fire.position.copy(at).setY(0.55);
+    fire.userData.flicker = Math.random() * 6;
+    markers.add(fire);
+    if (res.sunk) await sinkShip(side, res.sunk);
+  });
+}
+// a sunk enemy ship rises into view first, then both kinds tilt over and settle into the sea
+async function sinkShip(side, cells) {
+  let box = side === 0 ? fleetGroup.children.find((b) => b.userData.cells.join() === cells.join()) : null;
+  if (!box) {
+    box = await shipModel(cells.length, cells, side);
+    markers.add(box);
+    box.userData.sinking = true;
+    await tw(box, 0.8, (t) => (box.position.y = -2 + 2 * ease.out(t)));
+  }
+  box.userData.sinking = true;
+  const along = cells[1] - cells[0] === 1;
+  await tw(box, 2.2, (t) => {
+    box.position.y = -0.9 * ease.inOut(t);
+    box.rotation[along ? 'x' : 'z'] = 0.4 * ease.inOut(t);
+  });
+  burst(S, box.position.clone().setY(0.3), { color: 0xd8f1ff, count: 30, speed: 3 });
+}
+S.onFrame(() => { const t = performance.now() / 90; for (const m of markers.children) if (m.userData.flicker !== undefined) m.scale.set(1, 0.8 + Math.sin(t + m.userData.flicker) * 0.25, 1); });
+function shake(amount) {
+  const start = S.camera.position.clone();
+  S.tween('shake', 0.35, (t) => S.camera.position.copy(start).add(new V3((Math.random() - 0.5) * amount * (1 - t), (Math.random() - 0.5) * amount * (1 - t), 0)));
+}
+
+// ---------- match ----------
+reset(); // first game, before the panel asks for the status
+match = createMatch({
+  game: 'battleship', title: 'Sea Battle', names: NAMES, modes: ['ai', 'online'], onSeat,
+  actions: '<button id="shuffle">🔀 Move my ships</button>',
+  help: `<p>Each side hides five ships: lengths 5, 4, 3, 3 and 2. Take turns firing at the other side's waters.</p>
+    <ul><li>Click a square in <b>Enemy waters</b> to fire a cannonball.</li><li>A white ring is a miss, fire is a hit. Hit every square of a ship to sink it.</li>
+    <li>Sink all five enemy ships to win.</li><li>Before the first shot you can shuffle your fleet with <b>Move my ships</b>.</li></ul>`,
+  rules: {
+    apply, reset, turn: () => turn,
+    ai: async () => { await queue; return { shot: aiShot() }; },
+    result: () => (winner === null ? null : { text: match?.seat() === null ? `${NAMES[winner]} wins!` : winner === me() ? 'Victory! You sank the whole enemy fleet.' : 'Defeat! Your fleet is at the bottom of the sea.', winners: [winner] }),
+    describe: () => {
+      if (online() && match.seat() === null) return `Watching · ${NAMES[turn]} to fire`;
+      if (pending) return 'Shot fired… waiting for the result';
+      const left = (s) => (fleets[s] ? fleets[s].filter((x) => x.hits.size < x.len).length : 5 - sunk[1 - s].length);
+      return `${turn === me() ? 'Your turn: fire at enemy waters' : online() ? 'The enemy is aiming…' : 'The computer is aiming…'} · your ships ${left(me())}/5 · enemy ships ${left(1 - me())}/5`;
+    },
+  },
+});
+document.getElementById('shuffle').onclick = () => {
+  if (shots[0].size || shots[1].size || !fleets[me()] || (online() && match.seat() === null)) return;
+  fleets[me()] = randomFleet();
+  if (online()) saveFleet();
+  drawFleet();
+};
+setInterval(() => (document.getElementById('shuffle').hidden = !!(shots[0].size || shots[1].size) || (online() && match.seat() === null)), 300);
+
+const cellAt = (e) => {
+  const h = S.pick(e, [enemyPlane]);
+  if (!h) return null;
+  const c = Math.floor(h.point.x - BOARD_X[1] + 5), r = Math.floor(h.point.z + 5);
+  return c >= 0 && c < 10 && r >= 0 && r < 10 ? r * 10 + c : null;
+};
+S.onHover((e) => {
+  const i = match.canPlay() ? cellAt(e) : null;
+  cursor.visible = i !== null && !shots[me()].has(i);
+  if (cursor.visible) cursor.position.copy(cellPos(1, i, 0.14));
+  S.canvas.style.cursor = cursor.visible ? 'crosshair' : '';
+});
+S.onClick((e) => { const i = cellAt(e); if (i !== null && !shots[me()].has(i)) { match.submit({ shot: i }); cursor.visible = false; } });
+</script>
+</body>
+</html>

@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Word Factory</title>
+<link rel="stylesheet" href="common.css">
+<script type="importmap">
+{ "imports": { "three": "https://unpkg.com/three@0.170.0/build/three.module.js", "three/addons/": "https://unpkg.com/three@0.170.0/examples/jsm/" } }
+</script>
+<style>
+  #clock { font: 800 20px system-ui; font-variant-numeric: tabular-nums; min-width: 52px; text-align: center; }
+  #clock.low { color: #ff7a6b; }
+  #type { width: 130px; text-transform: uppercase; }
+  #found { max-width: min(92vw, 900px); max-height: 30vh; overflow: auto; }
+  #found .row { margin: 3px 0; }
+  #found .chip s { opacity: .6; }
+  #found .chip.long { border-color: #ffd54a; }
+</style>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { createScene, createMatch, ease, textTexture, seeded, shuffle, curtain, burst, loadWords, loadModel, fitModel } from './common.js';
+
+const WORDS = await loadWords();
+const S = createScene({ camera: [0, 8.5, 6.2], target: [0, 0, 0.4], minDistance: 6, maxDistance: 18 });
+const NAMES = ['Player 1', 'Player 2', 'Player 3', 'Player 4'];
+
+// ---------- the grid: 16 letter cubes, Q always comes with its U ----------
+const G = 4, CELLS = G * G;
+const BAG = 'EEEEEEEEEEEAAAAAAAAIIIIIIIOOOOOOONNNNNNRRRRRRTTTTTTSSSSSLLLLUUUDDDDGGGCCMMPPBBHHFFYYWWKVJXQZ';
+const VOWEL = /[AEIOU]/;
+const NB = Array.from({ length: CELLS }, (_, i) => {
+  const out = [], r = i / G | 0, c = i % G;
+  for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) {
+    const rr = r + dr, cc = c + dc;
+    if ((dr || dc) && rr >= 0 && rr < G && cc >= 0 && cc < G) out.push(rr * G + cc);
+  }
+  return out;
+});
+function makeGrid(rnd) { // reroll until it has a fair number of vowels
+  for (;;) {
+    const g = Array.from({ length: CELLS }, () => { const l = BAG[Math.floor(rnd() * BAG.length)]; return l === 'Q' ? 'QU' : l; });
+    const v = g.filter((l) => VOWEL.test(l)).length;
+    if (v >= 4 && v <= 7) return g;
+  }
+}
+const POINTS = (w) => (w.length <= 4 ? 1 : w.length === 5 ? 2 : w.length === 6 ? 3 : w.length === 7 ? 5 : 11);
+
+// a word is on the grid if a chain of touching cubes, each used once, spells it
+function findPath(word) {
+  const used = new Set();
+  const walk = (i, pos) => {
+    const t = grid[i];
+    if (used.has(i) || !word.startsWith(t, pos)) return null;
+    pos += t.length;
+    if (pos === word.length) return [i];
+    used.add(i);
+    for (const j of NB[i]) { const p = walk(j, pos); if (p) { used.delete(i); return [i, ...p]; } }
+    used.delete(i);
+    return null;
+  };
+  for (let i = 0; i < CELLS; i++) { const p = walk(i, 0); if (p) return p; }
+  return null;
+}
+const SORTED = [...WORDS].filter((w) => w.length >= 3 && w.length <= 16).sort();
+function hasPrefix(p) {
+  let lo = 0, hi = SORTED.length;
+  while (lo < hi) { const m = (lo + hi) >> 1; if (SORTED[m] < p) lo = m + 1; else hi = m; }
+  return lo < SORTED.length && SORTED[lo].startsWith(p);
+}
+let every = null; // every word on the current grid
+function solve() {
+  if (every) return every;
+  const out = new Set(), used = new Array(CELLS).fill(false);
+  const go = (i, s) => {
+    s += grid[i];
+    if (!hasPrefix(s)) return;
+    if (s.length >= 3 && WORDS.has(s)) out.add(s);
+    used[i] = true;
+    for (const j of NB[i]) if (!used[j]) go(j, s);
+    used[i] = false;
+  };
+  for (let i = 0; i < CELLS; i++) go(i, '');
+  return (every = [...out].sort((a, b) => b.length - a.length || a.localeCompare(b)));
+}
+const good = (w) => typeof w === 'string' && w.length >= 3 && w.length <= 17 && WORDS.has(w) && !!findPath(w);
+
+// ---------- rules: everyone hunts on the same grid in turn, then the lists are compared ----------
+let n = 2, grid, secs, lists, turn, phase, log;
+function apply(mv) {
+  if (phase === 'over') return false;
+  if (mv?.seed !== undefined) {
+    if (phase !== 'deal' || !Number.isInteger(mv.seed) || ![60, 90, 120, 180].includes(mv.secs)) return false;
+    grid = makeGrid(seeded(mv.seed)); secs = mv.secs; every = null;
+    phase = 'hunt'; turn = 0; log = '';
+    show(true);
+    return true;
+  }
+  if (phase !== 'hunt' || !Array.isArray(mv?.words)) return false;
+  lists[turn] = [...new Set(mv.words.slice(0, 400))].filter(good); // checked on every screen, so a bad list can't score
+  log = `${NAMES[turn]} found ${lists[turn].length} word${lists[turn].length === 1 ? '' : 's'}`;
+  if (++turn === n) { phase = 'over'; turn = n - 1; }
+  show();
+  return true;
+}
+function reset(rejoin, count = 2) {
+  n = count; grid = Array(CELLS).fill(''); secs = 0; lists = Array.from({ length: n }, () => null); turn = 0; phase = 'deal'; log = ''; every = null;
+  seeding = false; viewer = null; huntEnds = 0; mine = [];
+  show();
+}
+function tally() { // a word scores only if nobody else found it too
+  const seen = new Map();
+  for (const l of lists) for (const w of l || []) seen.set(w, (seen.get(w) || 0) + 1);
+  const scores = lists.map((l) => (l || []).reduce((s, w) => s + (seen.get(w) > 1 ? 0 : POINTS(w)), 0));
+  return { seen, scores };
+}
+function result() {
+  if (phase !== 'over') return null;
+  const { scores } = tally(), best = Math.max(...scores), win = scores.flatMap((s, k) => (s === best ? [k] : []));
+  return { winners: win, text: win.length > 1 ? `Tie at ${best} points: ${win.map((k) => NAMES[k]).join(' & ')}` : `${NAMES[win[0]]} wins with ${best} point${best === 1 ? '' : 's'}!` };
+}
+// Computer: knows every word but only "spots" some of them, short ones more often
+function aiMove() {
+  return { words: solve().filter((w) => Math.random() < (w.length <= 4 ? 0.22 : w.length <= 6 ? 0.12 : 0.05)) };
+}
+
+// ---------- 3D: a steel tray of cubes under a press that lifts while you hunt ----------
+const GAP = 1.08, SIZE = 0.92;
+const cellPos = (i) => new THREE.Vector3(((i % G) - 1.5) * GAP, SIZE / 2 + 0.08, ((i / G | 0) - 1.5) * GAP);
+const steel = new THREE.MeshStandardMaterial({ color: 0x8d96a3, metalness: 0.7, roughness: 0.35 });
+const tray = new THREE.Mesh(new RoundedBoxGeometry(G * GAP + 0.6, 0.16, G * GAP + 0.6, 3, 0.05), steel);
+tray.receiveShadow = true;
+const floor = new THREE.Mesh(new THREE.BoxGeometry(14, 0.1, 10), new THREE.MeshStandardMaterial({ color: 0x3a3f47, roughness: 0.9 }));
+floor.position.y = -0.13; floor.receiveShadow = true;
+S.scene.add(floor, tray);
+const stripes = textTexture((g, w, h) => {
+  g.fillStyle = '#f2c230'; g.fillRect(0, 0, w, h); g.fillStyle = '#1d1f24';
+  for (let x = -h; x < w; x += 48) { g.beginPath(); g.moveTo(x, h); g.lineTo(x + h, 0); g.lineTo(x + h + 24, 0); g.lineTo(x + 24, h); g.fill(); }
+}, 512, 64);
+const lidTop = textTexture((g, w, h) => {
+  g.fillStyle = '#5c6470'; g.fillRect(0, 0, w, h);
+  g.strokeStyle = '#7b8490'; g.lineWidth = 6; for (const k of [30, w - 30]) for (const j of [30, h - 30]) { g.beginPath(); g.arc(k, j, 10, 0, 7); g.stroke(); }
+  g.fillStyle = '#f2c230'; g.font = '900 64px system-ui, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillText('WORD', w / 2, h / 2 - 38); g.fillText('FACTORY', w / 2, h / 2 + 38);
+}, 512, 512);
+const L = G * GAP + 0.5;
+const lid = new THREE.Mesh(new THREE.BoxGeometry(L, 1.3, L), [
+  new THREE.MeshStandardMaterial({ map: stripes }), new THREE.MeshStandardMaterial({ map: stripes }),
+  new THREE.MeshStandardMaterial({ map: lidTop, metalness: 0.4, roughness: 0.5 }), steel,
+  new THREE.MeshStandardMaterial({ map: stripes }), new THREE.MeshStandardMaterial({ map: stripes }),
+]);
+lid.castShadow = true;
+const DOWN = 0.74, UP = 16; // up = out of the picture
+lid.position.y = DOWN;
+S.scene.add(lid);
+for (const x of [-1, 1]) { // the press's two columns
+  const post = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 16, 16), steel);
+  post.position.set(x * (L / 2 + 0.35), 8, 0); post.castShadow = true;
+  S.scene.add(post);
+}
+loadModel('../assets/industrial/building-m.glb').then((m) => { // Kenney Industrial Kit (CC0)
+  for (const [x, z, r] of [[-6.2, -4.2, 0.4], [6.4, -4.4, -0.5]]) { const b = m.clone(true); fitModel(b, 3.4, 'y'); const w = new THREE.Group(); w.add(b); w.position.set(x, -0.08, z); w.rotation.y = r; S.scene.add(w); }
+}).catch(() => {});
+
+const faceCache = new Map();
+function face(l) {
+  if (!faceCache.has(l)) faceCache.set(l, textTexture((g, w, h) => {
+    g.fillStyle = '#f6efe0'; g.fillRect(0, 0, w, h);
+    g.fillStyle = '#26303d'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.font = `800 ${l.length > 1 ? 120 : 160}px Georgia, serif`;
+    g.fillText(l === 'QU' ? 'Qu' : l, w / 2, h / 2 + 8);
+    if ('MWNZ'.includes(l)) g.fillRect(w / 2 - 40, h - 46, 80, 9); // underline: which way up
+  }, 256, 256));
+  return faceCache.get(l);
+}
+const blank = new THREE.MeshStandardMaterial({ color: 0xece3cf, roughness: 0.55 });
+const cubeGeo = new RoundedBoxGeometry(SIZE, SIZE, SIZE, 3, 0.12);
+const cubes = Array.from({ length: CELLS }, (_, i) => {
+  const top = new THREE.MeshStandardMaterial({ map: face('A'), roughness: 0.5 });
+  const m = new THREE.Mesh(cubeGeo, [blank, blank, top, blank, blank, blank]);
+  m.userData.i = i; m.userData.top = top; m.castShadow = true;
+  m.position.copy(cellPos(i));
+  S.scene.add(m);
+  return m;
+});
+let shown = '', rattleUntil = 0;
+function rattle() {
+  rattleUntil = performance.now() + 1400; // the cubes jump, tumble and land on their letters
+  cubes.forEach((m, i) => {
+    m.userData.top.map = face(grid[i] || 'A');
+    const p = cellPos(i), spin = new THREE.Euler(Math.PI * 2 * (1 + (i % 2)), Math.PI * (i % 3) / 2, Math.PI * 2 * ((i >> 1) % 2));
+    setTimeout(() => S.tween(m, 0.8, (t) => {
+      m.position.set(p.x, p.y + Math.sin(Math.PI * t) * (1.2 + (i % 4) * 0.2), p.z);
+      m.rotation.set(spin.x * (1 - ease.out(t)), spin.y * (1 - ease.out(t)), spin.z * (1 - ease.out(t)));
+    }), i * 30);
+  });
+}
+
+// ---------- your hunt ----------
+let viewer = null, huntEnds = 0, mine = [], path = null, flashT = 0, flashColor = 0;
+function hunting() { return phase === 'hunt' && viewer === turn && huntEnds > 0 && !!match?.canPlay(); }
+function mark() {
+  const t = performance.now();
+  cubes.forEach((m, i) => {
+    const on = path?.includes(i), base = cellPos(i).y;
+    if (t > rattleUntil) m.position.y += ((on ? base + 0.18 : base) - m.position.y) * 0.3; // leave the cubes alone while they tumble
+    const glow = t < flashT ? flashColor : on ? (i === path.at(-1) ? 0x3ddc84 : 0x1f8f55) : 0;
+    for (const mat of [m.userData.top]) { mat.emissive.set(glow); mat.emissiveIntensity = glow ? 0.45 : 0; }
+  });
+  const cur = $('cur'); if (cur) { cur.textContent = path ? path.map((i) => grid[i]).join('') : ''; cur.style.visibility = path ? '' : 'hidden'; }
+}
+function flash(ids, color) { flashT = performance.now() + 450; flashColor = color; path = ids; setTimeout(() => { if (path === ids) path = null; }, 450); }
+function tryWord(w, ids) {
+  if (w.length < 3) return;
+  if (mine.includes(w)) { flash(ids, 0xd9a400); say(`${w}: already found`); return; }
+  if (!WORDS.has(w)) { flash(ids, 0xd9412b); say(`${w} isn't in the dictionary`); return; }
+  mine.unshift(w); flash(ids, 0x2fbf71); say(`${w} +${POINTS(w)}`);
+  burst(S, cubes[ids.at(-1)].position.clone().setY(1.2), { count: 14 + w.length * 4, color: 0x7dffb0, speed: 2.5 });
+  refresh();
+}
+const ray = new THREE.Raycaster(), topPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -(SIZE + 0.08)), hit = new THREE.Vector3();
+function hitCube(e) { // where the pointer meets the plane of the cube tops; only the middle of a top counts, so diagonal swipes don't clip a neighbour
+  const r = S.canvas.getBoundingClientRect();
+  ray.setFromCamera({ x: ((e.clientX - r.left) / r.width) * 2 - 1, y: -((e.clientY - r.top) / r.height) * 2 + 1 }, S.camera);
+  if (!ray.ray.intersectPlane(topPlane, hit)) return null;
+  const c = Math.round(hit.x / GAP + 1.5), row = Math.round(hit.z / GAP + 1.5);
+  if (c < 0 || c >= G || row < 0 || row >= G) return null;
+  const p = cellPos(row * G + c);
+  return Math.hypot(hit.x - p.x, hit.z - p.z) < SIZE * 0.45 ? row * G + c : null;
+}
+addEventListener('pointerdown', (e) => { // capture phase: runs before the camera controls see the press
+  if (!hunting() || e.target !== S.canvas) return;
+  const i = hitCube(e);
+  if (i === null) return;
+  S.controls.enabled = false; path = [i];
+}, true);
+addEventListener('pointermove', (e) => {
+  if (!path || S.controls.enabled) return;
+  const i = hitCube(e);
+  if (i === null || i === path.at(-1)) return;
+  if (i === path.at(-2)) path.pop(); // slide back to undo
+  else if (!path.includes(i) && NB[path.at(-1)].includes(i)) path.push(i);
+});
+addEventListener('pointerup', () => {
+  if (S.controls.enabled) return;
+  S.controls.enabled = true;
+  if (path) { const ids = path; path = null; tryWord(ids.map((i) => grid[i]).join(''), ids); }
+});
+S.onFrame(() => {
+  mark();
+  const open = phase === 'over' || hunting();
+  lid.position.y += ((open ? UP : DOWN) - lid.position.y) * 0.08;
+  if (phase === 'hunt' && huntEnds) {
+    const left = Math.max(0, Math.ceil((huntEnds - Date.now()) / 1000));
+    const clock = $('clock'); clock.textContent = `${left / 60 | 0}:${String(left % 60).padStart(2, '0')}`; clock.classList.toggle('low', left <= 10);
+    if (left === 0 && hunting()) finishHunt();
+  }
+});
+function finishHunt() { huntEnds = 0; path = null; S.controls.enabled = true; match.submit({ words: mine }); mine = []; }
+function startHunt() { huntEnds = Date.now() + secs * 1000; mine = []; rattle(); setTimeout(() => $('type')?.focus(), 50); refresh(); }
+
+function show(fresh = false) {
+  if (grid && grid[0] && (fresh || shown !== grid.join())) { shown = grid.join(); cubes.forEach((m, i) => (m.userData.top.map = face(grid[i]))); }
+  refresh();
+}
+
+// ---------- match ----------
+const $ = (id) => document.getElementById(id);
+let match, seeding = false;
+const say = (t) => { const el = $('note'); if (el) { el.textContent = t; clearTimeout(say.t); say.t = setTimeout(() => (el.textContent = ''), 1800); } };
+reset();
+match = createMatch({
+  game: 'wordfactory', title: 'Word Factory', names: NAMES, players: [2, 4],
+  actions: `<span id="clock"></span><span id="cur" class="chip"></span>
+    <form id="typeForm"><input id="type" placeholder="Type a word" aria-label="Type a word" autocomplete="off" spellcheck="false"></form>
+    <button id="done">Done</button><span id="note" role="status"></span>`,
+  settings: `<label>Hunt time <select id="secs">${[60, 90, 120, 180].map((s) => `<option value="${s}">${s / 60 | 0}:${String(s % 60).padStart(2, '0')}</option>`).join('')}</select></label>
+    <p class="help">Set by Player 1 before the cubes are shaken; it applies to the next game.</p>`,
+  bottom: '<div id="found"></div>',
+  help: `<p>Sixteen letter cubes, one shared grid, and a timer. Find as many words as you can before it runs out.</p>
+    <ul><li>Drag across touching cubes (sideways or diagonally) to spell a word, then let go. Slide back to undo a letter. Or just type the word and press Enter.</li>
+    <li>Words need 3 or more letters, and each cube can only be used once per word. <b>Qu</b> is one cube.</li>
+    <li>Everyone hunts on the same grid in turn while the others look away. Then the lists are compared: <b>a word someone else also found scores nothing</b>.</li>
+    <li>Points: 3–4 letters 1, 5 letters 2, 6 letters 3, 7 letters 5, 8 or more 11.</li></ul>`,
+  rules: {
+    apply, reset, turn: () => turn, ai: aiMove, result,
+    describe: () => (phase === 'deal' ? 'Loading the press…' : hunting() ? 'Find words! Drag across the cubes or type them' : `${NAMES[turn]} is hunting for words…`) + (log ? ` · ${log}` : ''),
+    info: () => {
+      if (phase !== 'over') return `<table class="stats"><tr><th>Player</th><th>Status</th></tr>${lists.map((l, k) => `<tr><td>${NAMES[k]}</td><td>${l ? `${l.length} words, hidden till the end` : k === turn ? 'hunting' : 'waiting'}</td></tr>`).join('')}</table>`;
+      const { scores } = tally(), all = solve(), found = new Set(lists.flat());
+      return `<table class="stats"><tr><th>Player</th><th>Words</th><th>Points</th></tr>${lists.map((l, k) => `<tr><td>${NAMES[k]}</td><td>${l.length}</td><td>${scores[k]}</td></tr>`).join('')}</table>
+        <p>The grid had ${all.length} words. Longest nobody found: ${all.filter((w) => !found.has(w)).slice(0, 6).join(', ') || 'none, impressive'}.</p>`;
+    },
+  },
+});
+$('secs').value = localStorage.getItem('wf-secs') || '120';
+$('secs').onchange = () => localStorage.setItem('wf-secs', $('secs').value);
+$('typeForm').onsubmit = (e) => {
+  e.preventDefault();
+  const w = $('type').value.toUpperCase().replace(/[^A-Z]/g, '');
+  $('type').value = '';
+  if (!hunting() || w.length < 3) return;
+  const ids = findPath(w);
+  if (!ids) { say(`${w} isn't on the cubes`); return; }
+  tryWord(w, ids);
+};
+$('done').onclick = () => hunting() && finishHunt();
+
+let curtainUp = false;
+function refresh() {
+  if (!match) return;
+  const m = match.mode();
+  if (m === 'local' && phase === 'hunt' && viewer !== turn) {
+    if (!curtainUp) {
+      curtainUp = true; viewer = null;
+      curtain(`${NAMES[turn]}: your turn to hunt. Everyone else, look away!`).then(() => { curtainUp = false; viewer = turn; startHunt(); });
+    }
+  } else if (m !== 'local') {
+    if (curtainUp) { $('curtain').hidden = true; curtainUp = false; } // switched away from hot-seat
+    viewer = match.seat();
+    if (phase === 'hunt' && viewer === turn && !huntEnds && match.canPlay()) startHunt();
+  }
+  const h = hunting();
+  for (const id of ['clock', 'cur', 'typeForm', 'done']) $(id).hidden = !h;
+  // during your hunt you see your own words; at the end everyone's, with shared ones struck out
+  let html = '';
+  if (h) html = mine.length ? `<div class="chips">${mine.map((w) => `<span class="chip${w.length >= 6 ? ' long' : ''}">${w} ${POINTS(w)}</span>`).join('')}</div>` : '';
+  else if (phase === 'over') {
+    const { seen, scores } = tally();
+    html = lists.map((l, k) => `<div class="row"><b>${NAMES[k]} · ${scores[k]}</b><div class="chips">${l.length ? l.map((w) => `<span class="chip${w.length >= 6 ? ' long' : ''}">${seen.get(w) > 1 ? `<s>${w}</s>` : `${w} ${POINTS(w)}`}</span>`).join('') : '<span class="chip">no words</span>'}</div></div>`).join('');
+  }
+  if (refresh.last !== html) $('found').innerHTML = refresh.last = html; // rewriting it every tick would reset its scroll
+  $('found').parentElement.hidden = !html;
+  match.status();
+}
+// the first move of a game is the shake: player 1's screen picks a seed and the hunt time, and every screen builds the same grid
+setInterval(() => {
+  if (phase === 'deal' && !seeding && match.canPlay() && match.seat() === 0) { seeding = true; match.submit({ seed: Math.floor(Math.random() * 2 ** 31), secs: +$('secs').value }); }
+  refresh();
+}, 300);
+show();
+window.wf = { S, cubes, state: () => ({ turn, phase, grid: grid.join(' '), lists, secs, huntEnds, viewer }), ai: aiMove, solve, match, tryWord, findPath, finishHunt }; // for testing in the console
+</script>
+</body>
+</html>

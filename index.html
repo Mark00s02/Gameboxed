@@ -1,0 +1,661 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Game Night</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,800;1,9..144,600&family=Nunito:wght@600;800&display=swap">
+<script type="importmap">
+{ "imports": { "three": "https://unpkg.com/three@0.170.0/build/three.module.js", "three/addons/": "https://unpkg.com/three@0.170.0/examples/jsm/" } }
+</script>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #4f8a35; font-family: Nunito, system-ui, sans-serif; }
+  canvas { display: block; touch-action: none; }
+  .ui { position: fixed; left: 50%; bottom: 18px; translate: -50% 0; display: flex; align-items: center; gap: 12px; }
+  .ui button { width: 46px; height: 46px; border-radius: 50%; border: 0; cursor: pointer; font-size: 20px; color: #5a3a22; background: rgba(255, 250, 240, .92); box-shadow: 0 4px 14px rgba(0, 0, 0, .3); }
+  .ui button:disabled { opacity: .35; cursor: default; }
+  .ui button:focus-visible { outline: 3px solid #f08a3c; }
+  .ui span { font-size: 13px; font-weight: 800; color: #fff; text-shadow: 0 1px 4px rgba(0, 0, 0, .6); text-align: center; }
+  #tip { position: fixed; pointer-events: none; padding: 6px 10px; border-radius: 8px; background: #fbf5e8; color: #5a3a22; font: 800 13px Nunito, sans-serif; box-shadow: 0 4px 12px rgba(0, 0, 0, .25); translate: -50% -140%; opacity: 0; transition: opacity .15s; }
+  .credit { position: fixed; right: 10px; top: 6px; font-size: 11px; color: rgba(255, 255, 255, .85); text-shadow: 0 1px 3px rgba(0, 0, 0, .7); }
+  .credit a { color: inherit; }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .sr:focus-within { position: fixed; top: 10px; left: 10px; width: auto; height: auto; clip-path: none; background: #fbf5e8; padding: 10px 16px; border-radius: 10px; z-index: 9; }
+  .mode { position: fixed; left: 14px; top: 12px; display: flex; align-items: center; gap: 8px; border: 0; cursor: pointer; padding: 8px 14px 8px 10px; border-radius: 99px;
+    font: 800 14px Nunito, sans-serif; color: #5a3a22; background: rgba(255, 250, 240, .92); box-shadow: 0 4px 14px rgba(0, 0, 0, .3); }
+  .mode svg { width: 22px; height: 22px; }
+  .mode:focus-visible { outline: 3px solid #f08a3c; }
+  #loading { position: fixed; inset: 0; display: grid; place-items: center; color: #fff; font: 800 18px Nunito, sans-serif; text-shadow: 0 1px 4px rgba(0, 0, 0, .6); pointer-events: none; }
+  @media (max-width: 640px) { .ui span { display: none; } }
+</style>
+</head>
+<body>
+<nav class="sr" aria-label="Games"><ul id="links"></ul></nav>
+<div id="loading">Opening the notebook…</div>
+<div class="ui">
+  <button id="prev" aria-label="Previous page">←</button>
+  <span>Drag a page to flip · click a bookmark to jump · drag the forest to look around</span>
+  <button id="next" aria-label="Next page">→</button>
+</div>
+<div id="tip"></div>
+<button class="mode" id="mode" aria-pressed="false"></button>
+<div class="credit">Icons: <a href="https://game-icons.net">game-icons.net</a> (CC BY 3.0) · Models: Quaternius Stylized Nature MegaKit &amp; Ultimate Animated Character Pack (CC0), Kenney (CC0), Khronos chess set (CC BY 4.0)</div>
+<script type="module">
+import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
+import { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js';
+import { FontLoader } from 'three/addons/loaders/FontLoader.js';
+import { TextGeometry } from 'three/addons/geometries/TextGeometry.js';
+import { SVGLoader } from 'three/addons/loaders/SVGLoader.js';
+import { createWorld } from './book/world.js';
+import { createScene, loadModel, fitModel, makeDie, textTexture, ease } from './games/common.js';
+import { ICONS } from './assets/icons/icons.js';
+
+const PAGES = [
+  { tab: 'Contents', icon: 'open-book', kicker: 'Welcome', title: 'Game Night', go: 1, play: 'Start flipping',
+    sub: 'Thirteen pages, twelve games. Flip through the notebook, or jump straight to a game with the bookmarks along the top.',
+    note: 'Playing on different PCs? Run "node server.js" in this folder, open the address it prints on each PC, pick a game, choose Online and share the room code.' },
+  { tab: "Rubik's Cube", icon: 'cubes', kicker: 'Puzzle', title: "Rubik's Cube", href: 'cube.html', tags: ['Solo', 'Keyboard moves', 'Auto-solve'],
+    sub: 'Turn layers by dragging or with W A S D Q E, spin the cube freely, scramble it and watch it solve itself.' },
+  { tab: 'Chess', icon: 'chess-knight', kicker: 'Strategy', title: 'Chess', href: 'games/chess.html', tags: ['2 players', 'vs computer', 'Online'],
+    sub: 'Full rules on a detailed 3D set: castling, en passant, promotion and checkmate.' },
+  { tab: 'Connect Four', icon: 'token', kicker: 'Classic', title: 'Connect Four', href: 'games/connect4.html', tags: ['2 players', 'vs computer', 'Online'],
+    sub: 'Drop discs into the frame and line up four across, up or diagonally before your opponent does.' },
+  { tab: 'Snakes & Ladders', icon: 'snake', kicker: 'Race', title: 'Snakes & Ladders', href: 'games/snakes.html', tags: ['2–4 players', 'vs computer', 'Online'],
+    sub: 'Roll the die, climb the ladders, and try not to get swallowed by a snake on your way to 100.' },
+  { tab: 'Boomtown', icon: 'family-house', kicker: 'Trading', title: 'Boomtown', href: 'games/property.html', tags: ['2–4 players', 'vs computer', 'Online'],
+    sub: 'Sail around town, buy streets and ferries, and collect rent until everyone else goes broke.' },
+  { tab: 'Sea Battle', icon: 'galleon', kicker: 'Naval', title: 'Sea Battle', href: 'games/battleship.html', tags: ['vs computer', 'Online'],
+    sub: 'Hide your fleet, then fire cannonballs into enemy waters. Sink all five ships to win.' },
+  { tab: 'Sudoku', icon: 'puzzle', kicker: 'Logic', title: 'Sudoku', href: 'games/sudoku.html', tags: ['Solo', '3 difficulties'],
+    sub: 'Fill every row, column and box with 1 to 9. Each one you finish gets its own celebration.' },
+  { tab: 'Tic-tac-toe 4×4×4', icon: 'tic-tac-toe', kicker: 'Classic', title: 'Tic-tac-toe 4x4x4', href: 'games/ttt.html', tags: ['2 players', 'vs computer', 'Online'],
+    sub: 'Four boards stacked into a cube, and 76 ways to get four in a row.' },
+  { tab: 'Wordsmith', icon: 'domino-tiles', kicker: 'Word game', title: 'Wordsmith', href: 'games/wordsmith.html', tags: ['2–4 players', 'vs computer', 'Online'],
+    sub: 'Draw letter tiles and build crossing words on a bonus-square board. Land on word ×3 for the big scores.' },
+  { tab: 'Color Clash', icon: 'card-play', kicker: 'Card game', title: 'Color Clash', href: 'games/colorclash.html', tags: ['2–4 players', 'vs computer', 'Online'],
+    sub: 'Match the colour or the number, play skips, reverses and wilds, and be the first to empty your hand.' },
+  { tab: 'Word Factory', icon: 'factory', kicker: 'Word hunt', title: 'Word Factory', href: 'games/wordfactory.html', tags: ['2–4 players', 'vs computer', 'Online'],
+    sub: 'The press lifts on a grid of letter cubes: find as many words as you can before the timer runs out.' },
+  { tab: 'Bingo', icon: 'pool-triangle', kicker: 'Party', title: 'Bingo', href: 'games/bingo.html', tags: ['Up to 60 players', 'vs computer', 'Online lobby'],
+    sub: 'The host spins the drum and calls the balls. Mark your card and shout BINGO first. Everyone in the room plays at once.' },
+];
+const $ = (id) => document.getElementById(id);
+const V3 = THREE.Vector3;
+const REDUCED = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+// ---------- scene: the notebook rests on a rock in a forest ----------
+const BASE = 1.6, W = 6, H = 4.2, TOP = BASE + 0.34, CW = 1024, CH = Math.round(CW * H / W); // rock top, a page, and its canvas in design pixels
+const S = createScene({ camera: [0, BASE + 10.5, 9.5], target: [0, BASE, 0.2], minDistance: 5, maxDistance: 24 });
+S.scene.remove(S.scene.children.find((o) => o.material?.isShadowMaterial)); // the forest floor catches the shadows
+S.controls.maxPolarAngle = 1.3;
+const world = createWorld(S, { rockTop: BASE, half: [7.4, 3.7] });
+const RES = 1.6; // canvas pixels per design pixel
+const std = (color, extra = {}) => new THREE.MeshStandardMaterial({ color, roughness: 0.45, ...extra });
+
+const coverMat = std(0xa8784a, { roughness: 0.7 });
+for (const s of [-1, 1]) {
+  const cover = new THREE.Mesh(new RoundedBoxGeometry(W + 0.35, 0.1, H + 0.45, 3, 0.05), coverMat);
+  cover.position.set(s * (W / 2 + 0.08), BASE + 0.05, 0);
+  const stack = new THREE.Mesh(new THREE.BoxGeometry(W - 0.04, TOP - BASE - 0.1, H - 0.04), std(0xf1e6cf, { roughness: 1 }));
+  stack.position.set(s * (W / 2 + 0.04), BASE + 0.1 + (TOP - BASE - 0.1) / 2 - 0.002, 0);
+  for (const o of [cover, stack]) { o.castShadow = o.receiveShadow = true; S.scene.add(o); }
+}
+// the open spread: two flat pages
+const pagePlane = (x) => {
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(W, H), new THREE.MeshStandardMaterial({ roughness: 0.9 }));
+  m.rotation.x = -Math.PI / 2; m.position.set(x, TOP, 0); m.receiveShadow = true;
+  S.scene.add(m); return m;
+};
+const leftPage = pagePlane(-W / 2), rightPage = pagePlane(W / 2);
+// spiral binding down the middle
+const RINGS = 14, ringZ = (k) => -H / 2 + 0.3 + k * (H - 0.6) / (RINGS - 1);
+const wire = std(0xc9c4bb, { metalness: 0.9, roughness: 0.3 });
+for (let k = 0; k < RINGS; k++) {
+  const r = new THREE.Mesh(new THREE.TorusGeometry(0.15, 0.022, 8, 28), wire);
+  r.position.set(0, TOP + 0.02, ringZ(k)); r.castShadow = true;
+  S.scene.add(r);
+}
+
+// ---------- page artwork, drawn on canvases ----------
+const icon = (g, name, x, y, size, color) => {
+  g.save(); g.translate(x, y); g.scale(size / 512, size / 512); g.fillStyle = color; g.fill(new Path2D(ICONS[name])); g.restore();
+};
+function rrect(g, x, y, w, h, r) { g.beginPath(); g.roundRect(x, y, w, h, r); }
+function wrap(g, text, x, y, maxW, lh) {
+  let line = '';
+  for (const w of text.split(' ')) {
+    if (g.measureText(line + w).width > maxW && line) { g.fillText(line.trim(), x, y); y += lh; line = ''; }
+    line += w + ' ';
+  }
+  g.fillText(line.trim(), x, y);
+  return y + lh;
+}
+function paper(g, spineX) {
+  g.fillStyle = '#fbf5e8'; g.fillRect(0, 0, CW, CH);
+  const sh = g.createLinearGradient(spineX, 0, spineX ? spineX - 90 : 90, 0);
+  sh.addColorStop(0, 'rgba(120,85,40,.22)'); sh.addColorStop(1, 'rgba(120,85,40,0)');
+  g.fillStyle = sh; g.fillRect(0, 0, CW, CH);
+  g.fillStyle = '#8f6c45'; // holes for the spiral
+  for (let k = 0; k < RINGS; k++) { g.beginPath(); g.arc(Math.abs(spineX - 22), (ringZ(k) + H / 2) / H * CH, 9, 0, Math.PI * 2); g.fill(); }
+}
+const pageCanvas = (draw) => textTexture((g) => { g.scale(RES, RES); draw(g); }, CW * RES, CH * RES);
+function drawLeft(i) {
+  return pageCanvas((g) => {
+    paper(g, CW);
+    g.globalAlpha = 0.07; icon(g, PAGES[i].icon, CW / 2 - 230, CH / 2 - 230, 460, '#8a5a2f'); g.globalAlpha = 1;
+    g.fillStyle = '#b9a58c'; g.font = '800 20px Nunito, sans-serif'; g.fillText(String(i + 1).padStart(2, '0'), 80, CH - 34);
+  });
+}
+function drawRight(i) {
+  const p = PAGES[i];
+  return pageCanvas((g) => {
+    paper(g, 0);
+    const sh = g.createRadialGradient(560, 360, 20, 560, 360, 300);
+    sh.addColorStop(0, 'rgba(150,110,60,.18)'); sh.addColorStop(1, 'rgba(150,110,60,0)');
+    g.fillStyle = sh; g.fillRect(0, 0, CW, CH);
+    if (i) { g.fillStyle = '#a8957d'; g.font = 'italic 600 30px Fraunces, Georgia, serif'; g.textAlign = 'center'; g.fillText(`fig. ${i + 1} — ${p.title}`, 560, CH - 70); g.textAlign = 'left'; }
+    g.fillStyle = '#c9a77c'; rrect(g, CW - 170, CH - 74, 120, 40, 20); g.fill();
+    g.fillStyle = '#fff'; g.font = '800 20px Nunito, sans-serif'; g.textAlign = 'center';
+    g.fillText(`${String(i + 1).padStart(2, '0')} / ${PAGES.length}`, CW - 110, CH - 47); g.textAlign = 'left';
+    if (i < PAGES.length - 1) { g.fillStyle = '#eadcc0'; g.beginPath(); g.moveTo(CW, CH - 56); g.lineTo(CW - 56, CH); g.lineTo(CW, CH); g.fill(); }
+  });
+}
+const tex = { L: [], R: [], B: [] };
+const leftTex = (i) => (tex.L[i] ??= drawLeft(i));
+const rightTex = (i) => (tex.R[i] ??= drawRight(i));
+const backTex = (i) => { // a left page seen on the underside of a turning leaf: mirrored, spine on the other side
+  if (!tex.B[i]) { const t = leftTex(i).clone(); t.repeat.x = -1; t.offset.x = 1; t.needsUpdate = true; tex.B[i] = t; }
+  return tex.B[i];
+};
+
+// ---------- the turning leaf: columns bent into a curl (the same maths as the page curl in Artiaga_Portfolio) ----------
+const COLS = 40, BETA = 0.6;
+const leafGeo = new THREE.BufferGeometry();
+{
+  const uv = [], index = [];
+  for (let c = 0; c <= COLS; c++) uv.push(c / COLS, 1, c / COLS, 0); // far edge (z = -H/2) is the top of the page
+  for (let c = 0; c < COLS; c++) { const a = c * 2; index.push(a, a + 1, a + 2, a + 2, a + 1, a + 3); }
+  leafGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array((COLS + 1) * 6), 3));
+  leafGeo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  leafGeo.setIndex(index);
+}
+const leafMat = (side) => new THREE.MeshStandardMaterial({ roughness: 0.9, side, polygonOffset: true, polygonOffsetFactor: -2 });
+const leafFront = new THREE.Mesh(leafGeo, leafMat(THREE.FrontSide)), leafBack = new THREE.Mesh(leafGeo, leafMat(THREE.BackSide));
+const leaf = new THREE.Group(); leaf.add(leafFront, leafBack); leaf.visible = false;
+leafFront.castShadow = true;
+S.scene.add(leaf);
+const colAt = []; // x, y and angle of each column, so a pop-up model can ride along with the page
+function bend(t) {
+  const beta = BETA * Math.sin(Math.PI * t), tt = Math.PI * t + beta, ds = W / COLS, pos = leafGeo.attributes.position;
+  let x = 0, y = 0;
+  for (let c = 0; c <= COLS; c++) {
+    colAt[c] = [x, y, tt - 2 * beta * (c / COLS)];
+    pos.setXYZ(c * 2, x, TOP + 0.004 + y, -H / 2);
+    pos.setXYZ(c * 2 + 1, x, TOP + 0.004 + y, H / 2);
+    const a = tt - 2 * beta * ((c + 0.5) / COLS); // each column tilts a little less than the one before: a curl
+    x += Math.cos(a) * ds; y += Math.sin(a) * ds;
+  }
+  pos.needsUpdate = true;
+  leafGeo.computeVertexNormals(); leafGeo.computeBoundingSphere();
+}
+
+// ---------- pop-up words: everything on the left page stands up in 3D and turns to face the camera ----------
+let font = null;
+const svgLoader = new SVGLoader();
+const billboards = new Set();
+const faceCamera = (o) => (billboards.add(o), o);
+const _q = new THREE.Quaternion();
+S.onFrame(() => {
+  for (const o of billboards) {
+    if (!o.visible) continue;
+    o.parent.getWorldQuaternion(_q);
+    o.quaternion.copy(_q.invert().multiply(S.camera.quaternion)); // world rotation = the camera's: always square to the screen
+  }
+});
+function iconMesh(name, size, color) {
+  const data = svgLoader.parse(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><path d="${ICONS[name]}"/></svg>`);
+  const geo = new THREE.ExtrudeGeometry(data.paths.flatMap((pp) => SVGLoader.createShapes(pp)), { depth: 60, bevelEnabled: false, curveSegments: 6 });
+  geo.scale(size / 512, -size / 512, size / 512); geo.center(); // SVG y runs down
+  const m = new THREE.Mesh(geo, std(color, { roughness: 0.5, side: THREE.DoubleSide }));
+  m.castShadow = true;
+  return m;
+}
+function textMesh(text, size, color, maxW) {
+  const geo = new TextGeometry(text, { font, size, depth: size * 0.22, curveSegments: 5, bevelEnabled: true, bevelThickness: size * 0.04, bevelSize: size * 0.025, bevelSegments: 2 });
+  geo.computeBoundingBox();
+  const w = geo.boundingBox.max.x - geo.boundingBox.min.x;
+  geo.translate(-geo.boundingBox.min.x - w / 2, 0, 0);
+  const m = new THREE.Mesh(geo, std(color, { roughness: 0.4 }));
+  if (w > maxW) m.scale.setScalar(maxW / w);
+  m.castShadow = true;
+  return m;
+}
+function card(w, h, draw) { // a stiff sheet of paper with words printed on the front
+  const px = 220, front = textTexture((g, cw, ch) => { g.scale(cw / w / px, ch / h / px); g.fillStyle = '#fffaf0'; g.fillRect(0, 0, w * px, h * px); draw(g, w * px, h * px); }, Math.round(w * px * 1.5), Math.round(h * px * 1.5));
+  const g = new THREE.Group();
+  const back = new THREE.Mesh(new RoundedBoxGeometry(w + 0.08, h + 0.08, 0.04, 2, 0.02), std(0xe9dcc2, { roughness: 0.9 }));
+  const face = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshStandardMaterial({ map: front, roughness: 0.85 }));
+  face.position.z = 0.022; back.castShadow = true;
+  g.add(back, face); g.userData.face = face;
+  return g;
+}
+const content = [];
+function buildContent(i) {
+  if (content[i] || !font) return content[i];
+  const p = PAGES[i], g = new THREE.Group(), inner = faceCamera(new THREE.Group());
+  g.add(inner);
+  // from the bottom up: Play button, the card with the details, the title, the icon
+  const label = p.soon ? 'Coming soon' : p.go !== undefined ? p.play : 'Play';
+  const btnText = textMesh(label, 0.24, 0xffffff, 3);
+  const bw = Math.min(3.2, (btnText.geometry.boundingBox.max.x - btnText.geometry.boundingBox.min.x) * btnText.scale.x + 0.7);
+  const btn = new THREE.Mesh(new RoundedBoxGeometry(bw, 0.56, 0.16, 3, 0.07), std(p.soon ? 0xcdbfa6 : 0xf08a3c, { roughness: 0.4 }));
+  btn.castShadow = true; btn.position.y = 0.3;
+  btnText.position.set(0, -0.11, 0.08); btn.add(btnText);
+  if (!p.soon) btn.userData.play = i;
+  const lines = [];
+  const dh = p.note ? 2.55 : 1.75;
+  const details = card(4.8, dh, (c, cw) => {
+    c.fillStyle = '#e0702a'; c.font = '800 32px Nunito, sans-serif'; c.fillText(p.kicker.toUpperCase(), 36, 56);
+    c.fillStyle = '#4e3b2a'; c.font = '700 40px Nunito, sans-serif';
+    let y = wrap(c, p.sub, 36, 116, cw - 72, 52);
+    if (p.tags) {
+      c.font = '800 30px Nunito, sans-serif'; let x = 36; y += 6;
+      for (const t of p.tags) { const tw = c.measureText(t).width + 36; c.fillStyle = '#efe0c4'; rrect(c, x, y - 32, tw, 46, 23); c.fill(); c.fillStyle = '#6b5038'; c.fillText(t, x + 18, y + 2); x += tw + 12; }
+      y += 62;
+    }
+    if (p.note) { c.fillStyle = '#7d6a56'; c.font = '700 31px Nunito, sans-serif'; wrap(c, p.note, 36, y, cw - 72, 42); }
+  });
+  details.position.y = 0.3 + 0.25 + 0.12 + dh / 2;
+  const title = textMesh(p.title, 0.46, 0x6b4426, 4.8);
+  title.position.y = details.position.y + dh / 2 + 0.16;
+  const ic = iconMesh(p.icon, 0.75, 0xc0722f);
+  ic.position.y = title.position.y + 0.46 * title.scale.y + 0.6;
+  inner.add(btn, details, title, ic);
+  g.position.set(-W / 2 - 0.1, TOP, 1.3);
+  g.scale.setScalar(0.82);
+  g.visible = false;
+  S.scene.add(g);
+  return (content[i] = g);
+}
+
+// ---------- pop-up models, one per page ----------
+const models = PAGES.map(() => { const g = new THREE.Group(), spin = new THREE.Group(); g.add(spin); g.userData.spin = spin; g.visible = false; S.scene.add(g); return g; });
+const REST = new V3(W / 2 + 0.1, TOP, -0.25);
+const shadows = (o) => (o.traverse((m) => { if (m.isMesh) m.castShadow = m.receiveShadow = true; }), o);
+const fit = (m, size, axis = 'y') => fitModel(m, size, axis);
+const tile = (text, color = 0xf3dfb4, ink = '#4a3018', size = 0.42, sub = '') => {
+  const face = textTexture((g, w, h) => {
+    g.fillStyle = '#' + new THREE.Color(color).getHexString(); g.fillRect(0, 0, w, h);
+    g.fillStyle = ink; g.font = '800 150px Nunito, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(text, w / 2, h / 2 + 8);
+    if (sub) { g.font = '800 50px Nunito, sans-serif'; g.fillText(sub, w - 40, h - 40); }
+  }, 256, 256);
+  const side = std(color), top = new THREE.MeshStandardMaterial({ map: face, roughness: 0.5 });
+  return shadows(new THREE.Mesh(new RoundedBoxGeometry(size, size * 0.3, size, 3, 0.04), [side, side, top, side, side, side]));
+};
+let chessSet;
+const BUILD = [
+  async () => { // the contents page: a standing card listing every game; click a row to jump there
+    await fontReady;
+    const rows = PAGES.slice(1), w = 3.7, h = 0.62 + rows.length * 0.25;
+    const c = card(w, h, (g, cw) => {
+      g.fillStyle = '#5a3a22'; g.font = '800 58px Fraunces, Georgia, serif'; g.fillText('Contents', 34, 78);
+      rows.forEach((q, k) => {
+        const y = 150 + k * 55;
+        icon(g, q.icon, 34, y - 34, 40, q.soon ? '#c2b29b' : '#a0703f');
+        g.fillStyle = q.soon ? '#b3a38f' : '#5a3a22'; g.font = '800 31px Nunito, sans-serif'; g.fillText(q.title, 90, y);
+        const tw = g.measureText(q.title).width;
+        g.fillStyle = '#d6c6ad'; for (let x = 100 + tw; x < cw - 90; x += 13) g.fillRect(x, y - 7, 4, 4);
+        g.fillStyle = '#b9a58c'; g.fillText(String(k + 2).padStart(2, '0'), cw - 70, y);
+      });
+    });
+    c.userData.face.userData.rows = { top: 150 - 40, step: 55, px: 220, h, count: rows.length }; // in card pixels, for clicks
+    c.position.y = h / 2 + 0.05;
+    const holder = faceCamera(new THREE.Group()); holder.add(c);
+    holder.userData.noSpin = true;
+    return [holder];
+  },
+  async () => { // a Rubik's cube whose top layer keeps turning
+    const C = [0xffffff, 0xffd500, 0xb71234, 0xff5800, 0x0046ad, 0x009b48], all = new THREE.Group(), top = new THREE.Group();
+    const body = std(0x15151a), sticker = C.map((c) => std(c, { roughness: 0.3 })), cubie = new RoundedBoxGeometry(0.36, 0.36, 0.36, 2, 0.05), face = new THREE.PlaneGeometry(0.3, 0.3);
+    for (let x = -1; x <= 1; x++) for (let y = -1; y <= 1; y++) for (let z = -1; z <= 1; z++) {
+      const q = new THREE.Mesh(cubie, body);
+      q.position.set(x * 0.38, y * 0.38, z * 0.38);
+      [[y === 1, [0, 0.185, 0], [-Math.PI / 2, 0, 0], 0], [y === -1, [0, -0.185, 0], [Math.PI / 2, 0, 0], 1], [z === 1, [0, 0, 0.185], [0, 0, 0], 2],
+        [z === -1, [0, 0, -0.185], [0, Math.PI, 0], 3], [x === 1, [0.185, 0, 0], [0, Math.PI / 2, 0], 4], [x === -1, [-0.185, 0, 0], [0, -Math.PI / 2, 0], 5]]
+        .forEach(([on, p, r, c]) => { if (!on) return; const s = new THREE.Mesh(face, sticker[c]); s.position.set(...p); s.rotation.set(...r); q.add(s); });
+      (y === 1 ? top : all).add(shadows(q));
+    }
+    all.add(top); all.position.y = 0.62; all.rotation.set(0.2, 0.6, 0);
+    S.onFrame(() => (top.rotation.y = ease.inOut(Math.min(1, (performance.now() / 1600) % 2)) * Math.PI / 2));
+    return [all];
+  },
+  async () => {
+    chessSet ??= new GLTFLoader()
+      .setDRACOLoader(new DRACOLoader().setDecoderPath('https://unpkg.com/three@0.170.0/examples/jsm/libs/draco/gltf/'))
+      .setKTX2Loader(new KTX2Loader().setTranscoderPath('https://unpkg.com/three@0.170.0/examples/jsm/libs/basis/').detectSupport(S.renderer))
+      .loadAsync('assets/chess.glb');
+    const { scene } = await chessSet;
+    const piece = (name, size, x, z) => { const o = shadows(fit(scene.getObjectByName(name).clone(), size)); o.position.set(x, 0, z); return o; };
+    return [piece('Knight_W1', 1.3, -0.45, 0.15), piece('King_B', 1.9, 0.4, -0.3), piece('Pawn_Body_W3', 0.7, 0.95, 0.5)];
+  },
+  async () => {
+    const disc = (c) => shadows(new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.34, 0.12, 32), std(c, { roughness: 0.3, metalness: 0.1 })));
+    const out = [];
+    [0xe53935, 0xfdd835, 0xe53935, 0xfdd835, 0xe53935].forEach((c, k) => { const d = disc(c); d.position.set(-0.4, 0.07 + k * 0.125, 0); out.push(d); });
+    [0xfdd835, 0xe53935, 0xfdd835].forEach((c, k) => { const d = disc(c); d.position.set(0.4, 0.07 + k * 0.125, 0.25); out.push(d); });
+    const roll = disc(0xe53935); roll.rotation.x = Math.PI / 2; roll.rotation.z = 0.3; roll.position.set(0.15, 0.34, 0.75); out.push(roll);
+    return out;
+  },
+  async () => { // a coiled snake (built like the ones on the Snakes & Ladders board) beside a die
+    const pts = [];
+    for (let k = 0; k <= 40; k++) { const a = k / 40 * Math.PI * 3.2, r = 0.75 - k * 0.012; pts.push(new V3(Math.cos(a) * r, 0.1 + k * 0.012, Math.sin(a) * r)); }
+    pts.reverse(); pts.push(new V3(0.1, 0.75, 0.1));
+    const curve = new THREE.CatmullRomCurve3(pts);
+    const stripes = textTexture((g, w, h) => { for (let i = 0; i < 16; i++) { g.fillStyle = i % 2 ? '#2e7d32' : '#66bb6a'; g.fillRect(i * w / 16, 0, w / 16, h); } }, 256, 32);
+    stripes.wrapS = THREE.RepeatWrapping; stripes.repeat.set(6, 1);
+    const geo = new THREE.TubeGeometry(curve, 160, 0.11, 12), p = geo.attributes.position, c = new V3(), v = new V3();
+    for (let i = 0; i <= 160; i++) { // thin tail on the outside, thick neck at the head
+      curve.getPointAt(i / 160, c); const k = 0.3 + 0.7 * (i / 160) ** 0.6;
+      for (let j = 0; j <= 12; j++) { const n = i * 13 + j; v.fromBufferAttribute(p, n).sub(c).multiplyScalar(k).add(c); p.setXYZ(n, v.x, v.y, v.z); }
+    }
+    geo.computeVertexNormals();
+    const body = shadows(new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ map: stripes, roughness: 0.45 })));
+    const head = shadows(new THREE.Mesh(new THREE.SphereGeometry(0.17, 20, 14), std(0x2e7d32)));
+    head.scale.set(1, 0.7, 1.4); head.position.set(0.1, 0.78, 0.2);
+    for (const s of [1, -1]) {
+      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.05, 10, 8), std(0xffffff)), pupil = new THREE.Mesh(new THREE.SphereGeometry(0.025, 8, 6), std(0x111111));
+      eye.position.set(s * 0.09, 0.08, 0.06); pupil.position.z = 0.035; eye.add(pupil); head.add(eye);
+    }
+    const die = makeDie(); die.position.set(1, 0.3, 0.5); die.rotation.y = 0.5;
+    return [body, head, die];
+  },
+  async () => {
+    const [house, boat, tree] = await Promise.all(['assets/suburban/building-type-c.glb', 'assets/boats/boat-speed-a.glb', 'assets/suburban/tree-large.glb'].map(loadModel));
+    const h = fit(house, 1.5, 'x'), b = fit(boat, 1.1, 'z'), t = fit(tree, 1.1);
+    h.position.set(-0.2, 0, -0.2); h.rotation.y = 0.4; b.position.set(0.95, 0, 0.6); b.rotation.y = -0.8; t.position.set(-1.1, 0, 0.4);
+    return [h, b, t];
+  },
+  async () => {
+    const [ship, rocks, ball] = await Promise.all(['ship-pirate-small', 'rocks-a', 'cannon-ball'].map((n) => loadModel(`assets/pirate/${n}.glb`)));
+    const s = fit(ship, 1.9, 'z'), r = fit(rocks, 0.7, 'x'), c = fit(ball, 0.2, 'x');
+    s.rotation.y = 0.5; r.position.set(1.1, 0, 0.4); c.position.set(-0.9, 0, 0.6);
+    return [s, r, c];
+  },
+  async () => {
+    const out = [], grid = [5, 3, 0, 0, 7, 0, 6, 0, 1];
+    grid.forEach((n, k) => { const t = tile(n ? String(n) : '', n ? 0xfbf3e2 : 0xe8dcc4, n === 7 ? '#2f6fd0' : '#3a2a1a'); t.position.set((k % 3 - 1) * 0.46, 0.07 + (n === 7 ? 0.25 : 0), (Math.floor(k / 3) - 1) * 0.46); out.push(t); });
+    return out;
+  },
+  async () => {
+    const plate = shadows(new THREE.Mesh(new RoundedBoxGeometry(1.7, 0.05, 1.7, 2, 0.02), new THREE.MeshPhysicalMaterial({ color: 0x9fc3ff, transparent: true, opacity: 0.35, roughness: 0.1 })));
+    plate.position.y = 0.03;
+    const x = new THREE.Group();
+    for (const r of [Math.PI / 4, -Math.PI / 4]) { const b = new THREE.Mesh(new RoundedBoxGeometry(0.7, 0.16, 0.18, 2, 0.05), std(0xe04848, { roughness: 0.3 })); b.rotation.y = r; x.add(b); }
+    x.position.set(-0.4, 0.15, 0); x.rotation.x = -0.3;
+    const o = new THREE.Mesh(new THREE.TorusGeometry(0.27, 0.08, 16, 40), std(0x3d8bff, { roughness: 0.3 })); o.position.set(0.4, 0.4, 0.1); o.rotation.x = -0.6;
+    return [plate, shadows(x), shadows(o)];
+  },
+  async () => {
+    const out = [], rack = shadows(new THREE.Mesh(new RoundedBoxGeometry(2.3, 0.18, 0.45, 2, 0.04), std(0x8d5a2b, { roughness: 0.7 })));
+    rack.position.set(0, 0.09, 0.3); out.push(rack);
+    [['P', 3], ['L', 1], ['A', 1], ['Y', 4]].forEach(([l, n], k) => { const t = tile(l, 0xf1dcae, '#3a2a1a', 0.45, String(n)); t.rotation.x = Math.PI / 2 - 0.35; t.position.set((k - 1.5) * 0.5, 0.42, 0.18); out.push(t); });
+    return out;
+  },
+  async () => { // a fanned hand of plain coloured number cards
+    const out = [];
+    [[0xe53935, '7'], [0xfdd835, '2'], [0x43a047, '9'], [0x1e88e5, '4'], [0x212121, '+4']].forEach(([c, n], k) => {
+      const face = textTexture((g, w, h) => {
+        g.fillStyle = '#fff'; g.fillRect(0, 0, w, h);
+        g.fillStyle = '#' + new THREE.Color(c).getHexString(); g.beginPath(); g.roundRect(14, 14, w - 28, h - 28, 22); g.fill();
+        g.fillStyle = '#fff'; g.font = '800 110px Nunito, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(n, w / 2, h / 2);
+        g.font = '800 40px Nunito, sans-serif'; g.fillText(n, 50, 50);
+      }, 200, 300);
+      const white = std(0xffffff);
+      const card = shadows(new THREE.Mesh(new RoundedBoxGeometry(0.66, 0.02, 0.98, 2, 0.01), [white, white, new THREE.MeshStandardMaterial({ map: face, roughness: 0.4 }), white, white, white]));
+      const a = (k - 2) * 0.28;
+      card.position.set(Math.sin(a) * 0.9, 0.05 + k * 0.025, 1.25 - Math.cos(a) * 0.9); card.rotation.y = -a; card.rotation.x = -0.12;
+      out.push(card);
+    });
+    return out;
+  },
+  async () => {
+    const f = fit(await loadModel('assets/industrial/building-m.glb'), 1.7, 'x');
+    f.position.set(-0.3, 0, -0.3); f.rotation.y = 0.35;
+    const out = [f];
+    ['W', 'O', 'R', 'D'].forEach((l, k) => { const t = tile(l, 0xfbf3e2, '#3a2a1a', 0.32); t.scale.y = 3.2; t.position.set(0.75 + (k % 2) * 0.38, 0.17 + Math.floor(k / 2) * 0.33, 0.85 - (k % 2) * 0.1); t.rotation.y = -0.3; out.push(t); });
+    return out;
+  },
+  async () => { // a brass ball drum and a few called balls
+    const brass = std(0xd4a73c, { metalness: 0.85, roughness: 0.3 }), cage = new THREE.Group();
+    for (let k = 0; k < 5; k++) { const r = new THREE.Mesh(new THREE.TorusGeometry(0.42, 0.016, 6, 36), brass); r.rotation.y = (k / 5) * Math.PI; cage.add(r); }
+    cage.position.set(-0.45, 0.62, -0.2);
+    const stand = shadows(new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.07, 0.2, 10), brass)); stand.position.set(-0.45, 0.1, -0.2);
+    S.onFrame(() => (cage.rotation.x += 0.01));
+    const out = [shadows(cage), stand];
+    [[7, 0x3b82f6, 0.55, 0.45], [22, 0xef4444, 0.95, -0.05], [41, 0xe9e4d8, 0.2, 0.8], [58, 0x22a35a, 1.1, 0.75]].forEach(([n, c, x, z]) => {
+      const face = textTexture((g, w, h) => {
+        g.fillStyle = '#' + new THREE.Color(c).getHexString(); g.fillRect(0, 0, w, h);
+        g.fillStyle = '#fff'; g.beginPath(); g.ellipse(w / 4, h / 2, w * 0.14, h * 0.32, 0, 0, Math.PI * 2); g.fill();
+        g.fillStyle = '#1b1b22'; g.font = '900 60px Nunito, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(n, w / 4, h / 2 + 4);
+      }, 512, 256);
+      const b = shadows(new THREE.Mesh(new THREE.SphereGeometry(0.2, 28, 20), new THREE.MeshStandardMaterial({ map: face, roughness: 0.25 })));
+      b.position.set(x, 0.2, z); b.rotation.set(-0.5, 0.25, 0); // the number disc faces +z, tipped up toward the camera
+      out.push(b);
+    });
+    return out;
+  },
+];
+console.assert(BUILD.length === PAGES.length, 'one pop-up per page');
+const built = [];
+function ensureModel(i) {
+  built[i] ??= BUILD[i]().then((objs) => objs.length && models[i].userData.spin.add(...objs)).catch((e) => console.error('model', i, e));
+  return built[i];
+}
+S.onFrame((dt) => { for (const m of models) if (m.visible && !m.userData.spin.children[0]?.userData.noSpin) m.userData.spin.rotation.y += dt * 0.25; });
+
+// ---------- bookmarks: 3D tabs poking out of the top of the right-hand pages ----------
+const tabY = (k, on) => (on ? TOP + 0.02 : TOP - 0.03 - k * 0.004);
+const tabs = PAGES.map((p, i) => {
+  const g = new THREE.Group();
+  const body = new THREE.Mesh(new RoundedBoxGeometry(0.42, 0.03, 0.75, 2, 0.012), std(0xc8b28c, { roughness: 0.8 }));
+  const mark = new THREE.Mesh(new THREE.PlaneGeometry(0.34, 0.34), new THREE.MeshStandardMaterial({ transparent: true, roughness: 0.8,
+    map: textTexture((ctx, w) => icon(ctx, p.icon, 0, 0, w, p.soon ? '#a8977f' : '#8a5a2f'), 128, 128) }));
+  mark.rotation.x = -Math.PI / 2; mark.position.set(0, 0.017, -0.18);
+  body.castShadow = true; g.add(body, mark);
+  g.userData.page = i;
+  g.position.set(0.42 + i * (W - 0.84) / (PAGES.length - 1), tabY(i, false), -H / 2 - 0.1);
+  S.scene.add(g);
+  return g;
+});
+function markTab(i) {
+  tabs.forEach((t, k) => {
+    const on = k === i, z0 = t.position.z, y0 = t.position.y;
+    t.children[0].material.color.set(on ? 0xfffaf0 : 0xc8b28c);
+    S.tween('tab' + k, 0.35, (e) => { t.position.z = THREE.MathUtils.lerp(z0, -H / 2 - (on ? 0.34 : 0.1), ease.out(e)); t.position.y = THREE.MathUtils.lerp(y0, tabY(k, on), ease.out(e)); });
+  });
+}
+
+// ---------- turning pages ----------
+let idx = Math.min(PAGES.length - 1, Math.max(0, +localStorage.getItem('book-page') || 0));
+let turn = null; // { a, b, from, to, t, v, target, commit, raf }: a is the lower page, b the higher; t = 0 shows a, t = 1 shows b
+const setMap = (mesh, map) => { mesh.material.map = map; mesh.material.needsUpdate = true; };
+function show(i) {
+  idx = i;
+  setMap(leftPage, leftTex(i)); setMap(rightPage, rightTex(i));
+  leaf.visible = false;
+  models.forEach((m, k) => { m.visible = k === i; m.position.copy(REST); m.rotation.set(0, 0, 0); m.scale.setScalar(1); });
+  content.forEach((c, k) => c && ((c.visible = k === i), c.scale.setScalar(0.82)));
+  buildContent(i)?.scale.setScalar(0.82); if (content[i]) content[i].visible = true;
+  [i, i + 1, i - 1].filter((k) => k >= 0 && k < PAGES.length).forEach(ensureModel); // neighbours load ahead of the flip
+  markTab(i);
+  localStorage.setItem('book-page', i);
+  $('prev').disabled = i === 0; $('next').disabled = i === PAGES.length - 1;
+}
+function startTurn(to) {
+  finish();
+  const a = Math.min(idx, to), b = Math.max(idx, to);
+  turn = { a, b, from: idx, to, t: idx === a ? 0 : 1, v: 0 };
+  setMap(leftPage, leftTex(a)); setMap(rightPage, rightTex(b));
+  setMap(leafFront, rightTex(a)); setMap(leafBack, backTex(b));
+  ensureModel(a); ensureModel(b);
+  models.forEach((m, k) => (m.visible = k === a || k === b));
+  content.forEach((c, k) => c && (c.visible = k === a || k === b));
+  buildContent(a); buildContent(b);
+  leaf.visible = true;
+  applyTurn(turn.t);
+}
+function applyTurn(t) {
+  bend(t);
+  // page a's model folds flat while riding the leaf; page b's model pops up once the leaf has passed
+  const ma = models[turn.a], mb = models[turn.b], [x, y, ang] = colAt[Math.round(COLS * (REST.x / W))];
+  ma.position.set(x, TOP + y, REST.z); ma.rotation.set(0, 0, ang);
+  ma.scale.setScalar(Math.max(0.001, 1 - ease.out(Math.min(1, t * 2.2))));
+  mb.position.copy(REST); mb.rotation.set(0, 0, 0);
+  mb.scale.setScalar(Math.max(0.001, ease.back(Math.max(0, (t - 0.55) / 0.45))));
+  // a's words stay until the leaf comes over to the left; b's words pop up once it has landed
+  if (content[turn.a]) { content[turn.a].visible = true; content[turn.a].scale.setScalar(0.82 * Math.max(0.001, 1 - ease.out(THREE.MathUtils.clamp((t - 0.45) / 0.4, 0, 1)))); }
+  if (content[turn.b]) { content[turn.b].visible = true; content[turn.b].scale.setScalar(0.82 * Math.max(0.001, ease.back(THREE.MathUtils.clamp((t - 0.8) / 0.2, 0, 1)))); }
+}
+function animateTo(commit) {
+  if (!turn) return;
+  turn.commit = commit;
+  turn.target = (commit ? turn.to : turn.from) === turn.b ? 1 : 0;
+  if (REDUCED) return finish();
+  let last = performance.now();
+  const tick = (now) => {
+    if (!turn) return;
+    const dt = Math.min(0.032, (now - last) / 1000); last = now;
+    turn.v += (170 * (turn.target - turn.t) - 26 * turn.v) * dt; // spring, k=170 c=26 (about critically damped)
+    turn.t += turn.v * dt;
+    if (Math.abs(turn.target - turn.t) < 0.002 && Math.abs(turn.v) < 0.02) return finish();
+    applyTurn(Math.min(1, Math.max(0, turn.t)));
+    turn.raf = requestAnimationFrame(tick);
+  };
+  turn.raf = requestAnimationFrame(tick);
+}
+function finish() {
+  if (!turn) return;
+  cancelAnimationFrame(turn.raf);
+  const { commit, to, from } = turn;
+  turn = null;
+  show(commit ? to : from);
+}
+const cur = () => (turn?.commit ? turn.to : idx); // the page we are on or heading to
+function go(to) {
+  if (to < 0 || to >= PAGES.length || to === cur()) return;
+  startTurn(to);
+  animateTo(true);
+}
+function play(i) { const p = PAGES[i]; if (p.href) location.href = p.href; else if (p.go !== undefined) go(p.go); }
+
+// ---------- input ----------
+const ray = new THREE.Raycaster(), ndc = new THREE.Vector2(), plane = new THREE.Plane(new V3(0, 1, 0), -TOP), hitPt = new V3();
+function aim(e) { ndc.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1); ray.setFromCamera(ndc, S.camera); }
+const onPage = (e) => { aim(e); return ray.ray.intersectPlane(plane, hitPt) && Math.abs(hitPt.z) < H / 2 && Math.abs(hitPt.x) < W ? hitPt.clone() : null; };
+// what is under the pointer: a bookmark, the Play button, a contents row, or the model
+function target(e) {
+  if (turn) return null;
+  aim(e);
+  const h = ray.intersectObjects([...tabs, models[idx], content[idx]].filter(Boolean), true)[0];
+  if (!h) return null;
+  for (let o = h.object; o; o = o.parent) {
+    if (o.userData.page !== undefined) return { kind: 'tab', page: o.userData.page };
+    if (o.userData.play !== undefined) return { kind: 'play', page: o.userData.play };
+    if (o.userData.rows && h.uv) { const r = o.userData.rows, y = (1 - h.uv.y) * r.h * r.px, k = Math.floor((y - r.top) / r.step); return k >= 0 && k < r.count ? { kind: 'tab', page: k + 1 } : null; }
+  }
+  return PAGES[idx].href ? { kind: "play", page: idx } : null; // the model or the card: play
+}
+S.onClick((e) => {
+  const t = target(e);
+  if (t?.kind === 'tab') go(t.page); else if (t) play(t.page);
+});
+const tip = $('tip');
+let drag = null;
+S.onHover((e) => {
+  if (drag) return;
+  const t = target(e), p = PAGES[t?.page];
+  S.canvas.style.cursor = t ? 'pointer' : onPage(e) ? 'grab' : '';
+  const label = !t ? '' : t.kind === 'tab' ? p.tab + (p.soon ? ' (coming soon)' : '') : p.href ? `Play ${p.title}` : p.play;
+  tip.textContent = label; tip.style.opacity = label ? 1 : 0;
+  tip.style.left = e.clientX + 'px'; tip.style.top = e.clientY + 'px';
+});
+
+// Drag a page: its outer edge follows the pointer. The right page dragged left turns forward, the left page dragged right turns back.
+S.canvas.addEventListener('pointerdown', (e) => {
+  if (e.button || turn) return;
+  const p = onPage(e);
+  if (!p) return;
+  S.controls.enabled = false; // the page moves, not the camera
+  drag = { x0: p.x, side: Math.sign(p.x), started: false, lastT: performance.now(), vel: 0 };
+});
+addEventListener('pointermove', (e) => {
+  if (!drag) return;
+  aim(e);
+  if (!ray.ray.intersectPlane(plane, hitPt)) return;
+  if (!drag.started) {
+    if (Math.abs(hitPt.x - drag.x0) < 0.15) return;
+    const to = idx + drag.side;
+    if ((drag.side > 0) !== (hitPt.x < drag.x0) || to < 0 || to >= PAGES.length) return;
+    drag.started = true;
+    startTurn(to);
+  }
+  const t = Math.acos(THREE.MathUtils.clamp(hitPt.x / W, -1, 1)) / Math.PI, now = performance.now();
+  drag.vel = 0.5 * drag.vel + 0.5 * (t - turn.t) / Math.max(0.001, (now - drag.lastT) / 1000);
+  drag.lastT = now;
+  turn.t = t; applyTurn(t);
+});
+const release = () => {
+  if (!drag) return;
+  const d = drag; drag = null; S.controls.enabled = true;
+  if (!d.started || !turn) return;
+  animateTo(turn.to > turn.from ? turn.t > 0.42 || d.vel > 1.1 : turn.t < 0.58 || d.vel < -1.1);
+};
+addEventListener('pointerup', release);
+addEventListener('pointercancel', release);
+$('prev').onclick = () => go(cur() - 1);
+$('next').onclick = () => go(cur() + 1);
+addEventListener('keydown', (e) => {
+  const d = { ArrowRight: 1, PageDown: 1, ArrowLeft: -1, PageUp: -1 }[e.key];
+  if (d && !e.target.closest('a')) { e.preventDefault(); go(cur() + d); }
+  if (e.key === 'Enter' && !e.target.closest('a, button')) play(cur());
+});
+$('links').innerHTML = PAGES.filter((p) => p.href).map((p) => `<li><a href="${p.href}">${p.title}</a></li>`).join('');
+
+// keep the whole open book in view on narrow screens
+const fitView = () => {
+  const need = 7.9 / (Math.tan(THREE.MathUtils.degToRad(S.camera.fov / 2)) * S.camera.aspect);
+  S.controls.maxDistance = Math.max(24, need + 2);
+  const off = S.camera.position.clone().sub(S.controls.target);
+  if (off.length() < need) S.camera.position.copy(S.controls.target).add(off.setLength(need));
+};
+addEventListener('resize', fitView);
+fitView();
+
+// day and night: bunnies, butterflies and bees by day; owls and fireflies by night
+const night = { on: localStorage.getItem('book-night') ? localStorage.getItem('book-night') === '1' : matchMedia('(prefers-color-scheme: dark)').matches };
+const svgIcon = (n) => `<svg viewBox="0 0 512 512" aria-hidden="true"><path fill="currentColor" d="${ICONS[n]}"/></svg>`;
+function setNight(on) {
+  night.on = on;
+  world.setNight(on);
+  $('mode').innerHTML = on ? `${svgIcon('sun')}Day` : `${svgIcon('moon')}Night`;
+  $('mode').setAttribute('aria-pressed', on);
+  $('mode').setAttribute('aria-label', on ? 'Switch to day' : 'Switch to night');
+  localStorage.setItem('book-night', on ? 1 : 0);
+}
+$('mode').onclick = () => setNight(!night.on);
+setNight(night.on);
+
+const fontReady = new FontLoader().loadAsync('https://unpkg.com/three@0.170.0/examples/fonts/gentilis_bold.typeface.json').then((f) => (font = f)).catch((e) => console.error('3D font', e));
+// draw the pages once the fonts are in (or after 2.5s without them)
+await Promise.race([Promise.all(['800 40px Fraunces', 'italic 600 30px Fraunces', '800 20px Nunito', '600 20px Nunito'].map((f) => document.fonts.load(f))), new Promise((r) => setTimeout(r, 2500))]);
+await fontReady;
+show(idx);
+$('loading').remove();
+Object.assign(window, { content, go, startTurn, applyTurn, finish, models, built, book: () => ({ idx, turn }) }); // handy in the console and for tests
+</script>
+</body>
+</html>

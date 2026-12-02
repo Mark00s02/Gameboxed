@@ -1,0 +1,334 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Color Clash</title>
+<link rel="stylesheet" href="common.css">
+<script type="importmap">
+{ "imports": { "three": "https://unpkg.com/three@0.170.0/build/three.module.js", "three/addons/": "https://unpkg.com/three@0.170.0/examples/jsm/" } }
+</script>
+<style>
+  #picker { display: flex; gap: 6px; align-items: center; }
+  #picker[hidden] { display: none; }
+  #picker button { width: 34px; height: 34px; border-radius: 50%; padding: 0; border: 2px solid rgba(255,255,255,.7); }
+</style>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { createScene, createMatch, ease, textTexture, seeded, shuffle, curtain } from './common.js';
+
+const S = createScene({ camera: [0, 9.5, 8.5], target: [0, 0, 0.6], minDistance: 7, maxDistance: 22 });
+const NAMES = ['Player 1', 'Player 2', 'Player 3', 'Player 4'];
+const HEX = ['#f0604f', '#22a396', '#f0b02c', '#8a5fd6'], CNAMES = ['Coral', 'Teal', 'Gold', 'Violet'];
+const WILD = 4;
+
+// ---------- the deck: four colours, 0 to 9, skip, reverse, +2; plus wilds ----------
+const CARDS = [];
+for (let c = 0; c < 4; c++) {
+  CARDS.push({ c, v: '0' });
+  for (const v of ['1', '2', '3', '4', '5', '6', '7', '8', '9', 'skip', 'rev', '+2']) CARDS.push({ c, v }, { c, v });
+}
+for (let k = 0; k < 4; k++) CARDS.push({ c: WILD, v: 'wild' }, { c: WILD, v: '+4' });
+CARDS.forEach((card, id) => (card.id = id));
+console.assert(CARDS.length === 108, '108 cards');
+const LABEL = { skip: 'Skip', rev: 'Reverse', '+2': '+2', wild: 'Wild', '+4': 'Wild +4' };
+const cardName = (card) => (card.c === WILD ? LABEL[card.v] : `${CNAMES[card.c]} ${LABEL[card.v] ?? card.v}`);
+
+// ---------- rules ----------
+let n = 2, hands, pile, discard, color, dir, turn, phase, drawn, winner, rnd, log, done; // done: seats that went out, in order
+const ORD = ['1st', '2nd', '3rd', '4th'];
+const top = () => CARDS[discard.at(-1)];
+const playable = (card) => card.c === WILD || card.c === color || card.v === top().v;
+function step(from, k) { // k places round the table, skipping players who are already out
+  let s = from;
+  for (let i = 0; i < k; i++) do s = (((s + dir) % n) + n) % n; while (done.includes(s) && done.length < n);
+  return s;
+}
+function take() { // the draw pile ran out: shuffle the discards back in, keeping the top card
+  if (!pile.length && discard.length > 1) pile = shuffle(discard.splice(0, discard.length - 1), rnd);
+  return pile.pop();
+}
+function endTurn(skip = 0) { phase = 'play'; drawn = null; turn = step(turn, 1 + skip); }
+function apply(mv) {
+  if (winner !== null) return false;
+  if (mv?.seed !== undefined) {
+    if (phase !== 'deal' || !Number.isInteger(mv.seed)) return false;
+    rnd = seeded(mv.seed);
+    pile = shuffle(CARDS.map((card) => card.id), rnd);
+    for (let k = 0; k < 7; k++) for (let s = 0; s < n; s++) hands[s].push(pile.pop());
+    const first = pile.findLastIndex((id) => /^\d$/.test(CARDS[id].v)); // start on a number card
+    discard = [pile.splice(first, 1)[0]];
+    color = top().c; phase = 'play'; turn = 0; log = `Dealt 7 cards each. First card: ${cardName(top())}`;
+    show(true);
+    return true;
+  }
+  if (phase === 'deal') return false;
+  const hand = hands[turn], p = turn;
+  if (mv?.play !== undefined) {
+    const card = CARDS[mv.play];
+    if (!card || !hand.includes(card.id) || (phase === 'drawn' && card.id !== drawn) || !playable(card)) return false;
+    if (card.c === WILD && ![0, 1, 2, 3].includes(mv.color)) return false;
+    hand.splice(hand.indexOf(card.id), 1);
+    discard.push(card.id);
+    color = card.c === WILD ? mv.color : card.c;
+    log = `${NAMES[p]} played ${cardName(card)}${card.c === WILD ? `, colour is now ${CNAMES[color]}` : ''}`;
+    if (!hand.length) {
+      done.push(p); log = `${NAMES[p]} is out of cards and finishes ${ORD[done.length - 1]}!`;
+      if (done.length === n - 1) { winner = done[0]; done.push(step(p, 1)); show(); return true; } // one player left holding cards: game over
+    } else if (hand.length === 1) {
+      if (mv.call) log += ` · "Last card!"`;
+      else { for (let i = 0; i < 2; i++) { const id = take(); if (id !== undefined) hand.push(id); } log += ` · forgot to call Last card and draws 2!`; }
+    }
+    const next = step(p, 1);
+    if (card.v === 'skip') { endTurn(1); log += `, ${NAMES[next]} is skipped`; }
+    else if (card.v === 'rev') { dir = -dir; endTurn(n - done.length === 2 ? 1 : 0); log += ', direction reversed'; } // with two players left a reverse works like a skip
+    else if (card.v === '+2' || card.v === '+4') {
+      const k = card.v === '+2' ? 2 : 4;
+      for (let i = 0; i < k; i++) { const id = take(); if (id !== undefined) hands[next].push(id); }
+      endTurn(1); log += `, ${NAMES[next]} draws ${k} and is skipped`;
+    } else endTurn();
+    show();
+    return true;
+  }
+  if (mv?.draw && phase === 'play') {
+    const id = take();
+    if (id === undefined) { log = `${NAMES[p]} can't draw: no cards left`; endTurn(); show(); return true; }
+    hand.push(id);
+    if (playable(CARDS[id])) { phase = 'drawn'; drawn = id; log = `${NAMES[p]} drew a card they can play`; }
+    else { log = `${NAMES[p]} drew a card`; endTurn(); }
+    show();
+    return true;
+  }
+  if (mv?.pass && phase === 'drawn') { log = `${NAMES[p]} kept the card`; endTurn(); show(); return true; }
+  return false;
+}
+function reset(rejoin, count = 2) {
+  n = count; hands = Array.from({ length: n }, () => []); pile = CARDS.map((card) => card.id); discard = [];
+  color = 0; dir = 1; turn = 0; phase = 'deal'; drawn = null; winner = null; log = ''; done = []; seeding = false; viewer = null; calling = false;
+  const pk = document.getElementById('picker'); if (pk) pk.hidden = true;
+  show();
+}
+
+// Computer: play a card that hurts the next player when they're close to winning, otherwise shed numbers first and keep wilds for last.
+function bestColor(ids) {
+  const count = [0, 0, 0, 0];
+  for (const id of ids) if (CARDS[id].c !== WILD) count[CARDS[id].c]++;
+  return count.indexOf(Math.max(...count));
+}
+function aiMove() {
+  const hand = hands[turn];
+  const call = hand.length === 2 && Math.random() < 0.85; // the computer sometimes forgets too
+  if (phase === 'drawn') return { play: drawn, color: bestColor(hand), call };
+  const options = hand.filter((id) => playable(CARDS[id]));
+  if (!options.length) return { draw: true };
+  const danger = hands[step(turn, 1)].length <= 2 && !done.includes(step(turn, 1));
+  const rank = (id) => {
+    const card = CARDS[id], action = !/^\d$/.test(card.v);
+    if (card.c === WILD) return danger && card.v === '+4' ? 9 : 1;
+    if (action) return danger ? 8 : 4;
+    return 5 + (card.c === color ? 0.5 : 0) + hand.filter((h) => CARDS[h].c === card.c).length * 0.1;
+  };
+  const id = options.sort((a, b) => rank(b) - rank(a))[0];
+  return { play: id, color: bestColor(hand.filter((h) => h !== id)), call };
+}
+
+// ---------- 3D: a felt table, the piles and everyone's hands ----------
+const table = new THREE.Mesh(new THREE.CylinderGeometry(7.5, 7.5, 0.3, 64), new THREE.MeshStandardMaterial({ color: 0x1d5a45, roughness: 0.95 }));
+table.position.y = -0.15; table.receiveShadow = true;
+const rim = new THREE.Mesh(new THREE.TorusGeometry(7.5, 0.18, 12, 80), new THREE.MeshStandardMaterial({ color: 0x5b3a22, roughness: 0.6 }));
+rim.rotation.x = Math.PI / 2;
+S.scene.add(table, rim);
+const PILE = new THREE.Vector3(-1.2, 0, -0.3), DISCARD = new THREE.Vector3(1.0, 0, -0.3);
+const ring = new THREE.Mesh(new THREE.TorusGeometry(1.0, 0.05, 8, 64), new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xffffff, emissiveIntensity: 0.6 }));
+ring.rotation.x = Math.PI / 2; ring.position.copy(DISCARD).setY(0.01);
+S.scene.add(ring);
+S.onFrame(() => { ring.material.emissiveIntensity = 0.45 + Math.sin(performance.now() / 300) * 0.25; ring.rotation.z += 0.004 * (dir || 1); });
+
+function rr(g, x, y, w, h, r) { g.beginPath(); g.roundRect(x, y, w, h, r); }
+function pinwheel(g, cx, cy, r) { for (let k = 0; k < 4; k++) { g.fillStyle = HEX[k]; g.beginPath(); g.moveTo(cx, cy); g.arc(cx, cy, r, k * Math.PI / 2 - Math.PI / 4, (k + 1) * Math.PI / 2 - Math.PI / 4); g.fill(); } }
+function symbol(g, v, cx, cy, s) { // drawn shapes rather than font glyphs, so they look the same everywhere
+  g.save(); g.translate(cx, cy); g.scale(s, s);
+  g.lineWidth = 14; g.strokeStyle = '#fff'; g.fillStyle = '#fff'; g.lineCap = 'round';
+  if (v === 'skip') { g.beginPath(); g.arc(0, 0, 42, 0, Math.PI * 2); g.stroke(); g.beginPath(); g.moveTo(-30, 30); g.lineTo(30, -30); g.stroke(); }
+  else if (v === 'rev') {
+    for (const k of [1, -1]) { g.save(); g.scale(k, k); g.beginPath(); g.moveTo(-36, -14); g.lineTo(30, -14); g.stroke(); g.beginPath(); g.moveTo(30, -14); g.lineTo(14, -32); g.moveTo(30, -14); g.lineTo(14, 4); g.stroke(); g.restore(); }
+  } else if (v === 'wild' || v === '+4') {
+    pinwheel(g, 0, 0, 52); g.lineWidth = 8; g.beginPath(); g.arc(0, 0, 52, 0, Math.PI * 2); g.stroke();
+    if (v === '+4') { g.font = '900 54px system-ui, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineWidth = 10; g.strokeStyle = '#222'; g.strokeText('+4', 0, 2); g.fillText('+4', 0, 2); }
+  } else { g.font = '900 120px system-ui, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineWidth = 12; g.strokeStyle = 'rgba(0,0,0,.35)'; g.strokeText(v, 0, 6); g.fillText(v, 0, 6); }
+  g.restore();
+}
+const faceTex = new Map();
+function cardFace(card) {
+  const key = card.c + card.v;
+  if (!faceTex.has(key)) faceTex.set(key, textTexture((g, w, h) => {
+    g.fillStyle = '#fbf7ee'; rr(g, 0, 0, w, h, 22); g.fill();
+    if (card.c === WILD) { g.fillStyle = '#23232b'; rr(g, 12, 12, w - 24, h - 24, 18); g.fill(); }
+    else { g.fillStyle = HEX[card.c]; rr(g, 12, 12, w - 24, h - 24, 18); g.fill(); }
+    g.save(); rr(g, 12, 12, w - 24, h - 24, 18); g.clip(); g.fillStyle = 'rgba(255,255,255,.08)'; // diagonal stripes
+    for (let x = -h; x < w; x += 36) { g.beginPath(); g.moveTo(x, h); g.lineTo(x + h, 0); g.lineTo(x + h + 16, 0); g.lineTo(x + 16, h); g.fill(); }
+    g.restore();
+    g.strokeStyle = 'rgba(255,255,255,.55)'; g.lineWidth = 4; rr(g, 30, 30, w - 60, h - 60, 12); g.stroke();
+    symbol(g, card.v, w / 2, h / 2, 1);
+    symbol(g, card.v, 52, 62, 0.32); symbol(g, card.v, w - 52, h - 62, 0.32);
+  }, 256, 384));
+  return faceTex.get(key);
+}
+const backTex = textTexture((g, w, h) => {
+  g.fillStyle = '#fbf7ee'; rr(g, 0, 0, w, h, 22); g.fill();
+  g.fillStyle = '#1f2440'; rr(g, 12, 12, w - 24, h - 24, 18); g.fill();
+  pinwheel(g, w / 2, h / 2, 70);
+  g.fillStyle = '#1f2440'; g.beginPath(); g.arc(w / 2, h / 2, 40, 0, Math.PI * 2); g.fill();
+  g.fillStyle = '#f5e6c4'; g.font = '900 34px system-ui, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('CC', w / 2, h / 2 + 2);
+}, 256, 384);
+const CW = 0.9, CH = 1.35, cardGeo = new RoundedBoxGeometry(CW, 0.018, CH, 2, 0.008);
+const edge = new THREE.MeshStandardMaterial({ color: 0xf3eee2 }), backMat = new THREE.MeshStandardMaterial({ map: backTex, roughness: 0.5 });
+const meshes = CARDS.map((card) => {
+  const m = new THREE.Mesh(cardGeo, [edge, edge, new THREE.MeshStandardMaterial({ map: cardFace(card), roughness: 0.45 }), backMat, edge, edge]);
+  m.castShadow = true; m.userData.card = card.id;
+  m.position.copy(PILE);
+  S.scene.add(m);
+  return m;
+});
+
+// Your cards can be touched when it's your turn and they fit
+function myTurnNow() { return !!match?.canPlay() && viewer === turn && phase !== 'deal'; }
+function canTouch(id) { return myTurnNow() && hands[turn].includes(id) && playable(CARDS[id]) && (phase !== 'drawn' || id === drawn); }
+
+// Where every card should be right now. Cards glide there from wherever they are, so moves, draws and deals all animate.
+let viewer = null, hovered = null;
+const dummy = new THREE.Object3D();
+const target = (x, y, z, ry, rx, rz = 0) => { dummy.rotation.set(rx, ry, rz, 'YXZ'); dummy.position.set(x, y, z); return [dummy.position.clone(), dummy.quaternion.clone()]; };
+function places() {
+  const out = new Map();
+  pile.forEach((id, k) => out.set(id, target(PILE.x, 0.012 + k * 0.006, PILE.z, 0.05, Math.PI)));
+  discard.forEach((id, k) => { const j = Math.sin(id * 12.9898) * 0.5; out.set(id, target(DISCARD.x + j * 0.15, 0.012 + k * 0.006, DISCARD.z + Math.cos(id) * 0.1, j * 0.8, 0)); });
+  const base = viewer ?? 0;
+  const SPOTS = { 2: [null, 'top'], 3: [null, 'left', 'right'], 4: [null, 'left', 'top', 'right'] }[n];
+  hands.forEach((hand, s) => {
+    const k = (s - base + n) % n, len = hand.length;
+    if (k === 0) { // the hand facing you, fanned and tilted up
+      const gap = Math.min(0.72, 8.5 / Math.max(1, len)), mine = s === viewer;
+      hand.forEach((id, i) => {
+        const x = (i - (len - 1) / 2) * gap, lift = mine && (id === hovered ? 0.35 : canTouch(id) ? 0.12 : 0);
+        out.set(id, target(x, 0.75 + i * 0.004 + lift, 3.6 - Math.abs(x) * 0.04 - lift * 0.3, 0, mine ? 1.05 : Math.PI - 1.05, -x * 0.03));
+      });
+      return;
+    }
+    const spot = SPOTS[k], gap = Math.min(0.42, 5 / Math.max(1, len));
+    hand.forEach((id, i) => {
+      const o = (i - (len - 1) / 2) * gap;
+      if (spot === 'top') out.set(id, target(-o, 0.02 + i * 0.004, -3.6, Math.PI, Math.PI));
+      if (spot === 'left') out.set(id, target(-5.1, 0.02 + i * 0.004, o, Math.PI / 2, Math.PI));
+      if (spot === 'right') out.set(id, target(5.1, 0.02 + i * 0.004, -o, -Math.PI / 2, Math.PI));
+    });
+  });
+  return out;
+}
+function show(stagger = false) {
+  if (!hands) return;
+  ring.material.color.set(phase === 'deal' ? 0xffffff : HEX[color]); ring.material.emissive.set(phase === 'deal' ? 0xffffff : HEX[color]);
+  const where = places();
+  let k = 0;
+  for (const [id, [p, q]] of where) {
+    const m = meshes[id];
+    if (m.position.distanceTo(p) < 0.001 && m.quaternion.angleTo(q) < 0.001) continue;
+    const go = () => {
+      const p0 = m.position.clone(), q0 = m.quaternion.clone(), far = p0.distanceTo(p) > 1.5;
+      S.tween(m, far ? 0.55 : 0.18, (t) => {
+        const e = ease.inOut(t);
+        m.position.lerpVectors(p0, p, e); if (far) m.position.y += Math.sin(Math.PI * t) * 1.2;
+        m.quaternion.slerpQuaternions(q0, q, e);
+      });
+    };
+    if (stagger) setTimeout(go, (k++) * 45); else go();
+  }
+  refresh();
+}
+
+// ---------- match ----------
+const $ = (id) => document.getElementById(id);
+let match, seeding = false, calling = false;
+reset();
+match = createMatch({
+  game: 'colorclash', title: 'Color Clash', names: NAMES, players: [2, 4],
+  actions: `<div class="chips" id="chips"></div><button id="lastCard" aria-pressed="false" hidden title="Call it before you play your second-to-last card, or draw 2">Last card!</button><button id="draw" class="go">Draw a card</button><button id="pass" hidden>Keep it</button>
+    <div id="picker" hidden><span>Pick a colour:</span>${HEX.map((h, k) => `<button data-color="${k}" style="background:${h}" aria-label="${CNAMES[k]}" title="${CNAMES[k]}"></button>`).join('')}</div>`,
+  help: `<p>Be the first to get rid of all your cards. Everyone starts with 7.</p>
+    <ul><li>Play a card that matches the top card's <b>colour</b> or its <b>number or symbol</b>. Click a raised card in your hand to play it.</li>
+    <li><b>Skip</b>: the next player misses a turn. <b>Reverse</b>: play goes the other way. <b>+2</b>: the next player draws 2 and misses a turn.</li>
+    <li><b>Wild</b> can be played on anything: you pick the new colour. <b>Wild +4</b> also makes the next player draw 4 and miss a turn.</li>
+    <li>Can't play? Draw a card (the button or the pile). If it fits you can play it straight away, or keep it.</li>
+    <li>Down to two cards? Press <b>Last card!</b> before you play, or you draw 2 as a penalty.</li>
+    <li>With 3 or 4 players the game goes on after someone goes out, until only one player is left holding cards.</li>
+    <li>The glowing ring round the discard pile shows the colour to match.</li></ul>`,
+  rules: {
+    apply, reset, turn: () => turn, ai: aiMove,
+    result: () => (winner === null ? null : { text: n > 2 ? `${NAMES[winner]} wins! ${NAMES[done.at(-1)]} is left holding cards.` : `${NAMES[winner]} wins!`, winners: [winner] }),
+    places: () => done.map((s, k) => [s, k + 1]),
+    describe: () => (phase === 'deal' ? 'Shuffling…' : phase === 'drawn' ? `${NAMES[turn]}: play the card you drew, or keep it` : `${NAMES[turn]}'s turn · match ${CNAMES[color]} or ${LABEL[top().v] ?? top().v}`) + (log ? ` · ${log}` : ''),
+    info: () => `<table class="stats"><tr><th>Player</th><th>Cards</th></tr>${hands.map((h, k) => `<tr><td>${NAMES[k]}${k === turn && winner === null ? ' ←' : ''}</td><td>${done.includes(k) ? `out, ${ORD[done.indexOf(k)]}` : h.length}</td></tr>`).join('')}</table>`,
+  },
+});
+const picker = $('picker');
+let pendingWild = null;
+picker.onclick = (e) => { const b = e.target.closest('[data-color]'); if (b && pendingWild !== null) { match.submit({ play: pendingWild, color: +b.dataset.color, call: calling }); pendingWild = null; picker.hidden = true; } };
+
+function playCard(id) {
+  if (!canTouch(id)) return;
+  if (CARDS[id].c === WILD) { pendingWild = id; picker.hidden = false; refresh(); return; }
+  match.submit({ play: id, call: calling });
+}
+function refresh() {
+  if (!match) return;
+  // who is looking at the screen: in hot-seat games the screen is passed between turns
+  const m = match.mode();
+  if (m === 'local' && phase !== 'deal' && winner === null && viewer !== turn) {
+    if (!curtainUp) {
+      curtainUp = true; viewer = null; show();
+      curtain(`${NAMES[turn]}'s turn. Pass the screen to them.`).then(() => { curtainUp = false; viewer = turn; show(); });
+    }
+  } else if (m !== 'local') {
+    viewer = match.seat();
+    if (curtainUp) { document.getElementById('curtain').hidden = true; curtainUp = false; } // switched away from hot-seat
+  }
+  else if (winner !== null) viewer = turn;
+  $('chips').innerHTML = (hands || []).map((h, k) => `<span class="chip${k === turn && winner === null ? ' turn' : ''}${done.includes(k) ? ' out' : ''}">${NAMES[k]}: ${done.includes(k) && k !== done.at(-1) ? ORD[done.indexOf(k)] : h.length}</span>`).join('');
+  const mine = myTurnNow();
+  $('draw').hidden = phase === 'drawn'; $('pass').hidden = phase !== 'drawn';
+  $('draw').disabled = !mine || phase !== 'play' || pendingWild !== null; $('pass').disabled = !mine;
+  if (!mine) { picker.hidden = true; pendingWild = null; }
+  if (!mine || hands[turn].length !== 2) calling = false;
+  $('lastCard').hidden = !mine || hands[turn].length !== 2;
+  $('lastCard').setAttribute('aria-pressed', calling); $('lastCard').textContent = calling ? 'Last card! ✓' : 'Last card!';
+  match.status();
+}
+let curtainUp = false;
+$('lastCard').onclick = () => { calling = !calling; refresh(); };
+$('draw').onclick = () => match.submit({ draw: true });
+$('pass').onclick = () => match.submit({ pass: true });
+S.onClick((e) => {
+  const h = S.pick(e, meshes);
+  if (!h) return;
+  const id = h.object.userData.card;
+  if (pile.includes(id) && myTurnNow() && phase === 'play') return match.submit({ draw: true });
+  playCard(id);
+});
+S.onHover((e) => {
+  const h = S.pick(e, meshes), id = h?.object.userData.card, over = id !== undefined && (canTouch(id) || (pile.includes(id) && myTurnNow() && phase === 'play')) ? id : null;
+  S.canvas.style.cursor = over !== null ? 'pointer' : '';
+  if (over !== hovered) { hovered = over; show(); }
+});
+// the first move of a game is the shuffle: player 1's screen picks a seed, and every screen deals from it
+setInterval(() => {
+  if (phase === 'deal' && !seeding && match.canPlay() && match.seat() === 0) { seeding = true; match.submit({ seed: Math.floor(Math.random() * 2 ** 31) }); }
+  refresh();
+}, 300);
+show();
+window.cc = { state: () => ({ turn, phase, winner, done, hands: hands.map((h) => h.length), color, pile: pile.length, discard: discard.length }), ai: aiMove, match }; // for testing in the console
+</script>
+</body>
+</html>

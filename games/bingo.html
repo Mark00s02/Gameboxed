@@ -1,0 +1,590 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bingo</title>
+<link rel="stylesheet" href="common.css">
+<script type="importmap">
+{ "imports": { "three": "https://unpkg.com/three@0.170.0/build/three.module.js", "three/addons/": "https://unpkg.com/three@0.170.0/examples/jsm/" } }
+</script>
+<style>
+  #bingo { position: fixed; right: 26px; top: 50%; transform: translateY(-50%); z-index: 6; width: 132px; height: 132px; border-radius: 50%; padding: 0;
+    font: 900 26px system-ui; letter-spacing: .04em; color: #fff; background: radial-gradient(circle at 35% 30%, #ff7a6b, #d61f2c 70%); border: 5px solid #ffe08a;
+    box-shadow: 0 10px 30px rgba(0,0,0,.45), 0 0 0 6px rgba(255,224,138,.25); cursor: pointer; transition: transform .12s; }
+  #bingo:hover:not(:disabled) { transform: translateY(-50%) scale(1.06); }
+  #bingo:active:not(:disabled) { transform: translateY(-50%) scale(.95); }
+  #bingo:disabled { opacity: .45; cursor: default; }
+  #bingo[hidden] { display: none; }
+  #winCards { position: fixed; right: 20px; top: 50%; transform: translateY(-50%); z-index: 7; display: flex; flex-direction: column; gap: 10px; max-height: 78vh; overflow: auto; }
+  #winCards[hidden] { display: none; }
+  .wc { background: #fbf8ef; color: #1b1b22; border-radius: 14px; padding: 10px; border: 4px solid #3ddc84; box-shadow: 0 12px 30px rgba(0,0,0,.5); animation: pop .5s cubic-bezier(.2,1.6,.4,1); }
+  .wc h3 { margin: 0 0 2px; font: 900 18px system-ui; }
+  .wc p { margin: 0 0 8px; font: 700 13px system-ui; color: #4b5563; }
+  .wc .grid { display: grid; grid-template-columns: repeat(5, 40px); gap: 3px; }
+  .wc .grid span { height: 34px; display: grid; place-items: center; border-radius: 6px; font: 800 16px system-ui; background: #ece6d8; }
+  .wc .grid .head { color: #fff; font-weight: 900; }
+  .wc .grid .called { background: #fda4af; }
+  .wc .grid .win { background: #3ddc84; color: #08311b; box-shadow: inset 0 0 0 2px #15803d; }
+  .wc .grid .free { font-size: 10px; color: #ef4444; }
+  #cardPick { display: inline-flex; align-items: center; gap: 4px; }
+  #cardPick[hidden] { display: none; }
+  #cardPick button { min-width: 32px; padding: 6px 0; }
+  #cardPick button[aria-pressed="true"] { background: #4a6fd0; border-color: #8ab4ff; }
+  .bottom { bottom: auto; top: 74px; left: 14px; transform: none; } /* standings sit top-left on the wall, clear of your cards */
+  #board { flex-direction: column; align-items: flex-start; max-width: 230px; max-height: 60vh; overflow: auto; }
+  #board .chip.near { border-color: #ffd54a; }
+  .patterns { display: grid; grid-template-columns: repeat(auto-fill, 86px); gap: 10px; margin: 6px 0 10px; }
+  .patterns figure { margin: 0; text-align: center; font-size: 12px; }
+  .patterns figure div { display: grid; grid-template-columns: repeat(5, 14px); gap: 2px; justify-content: center; margin-bottom: 4px; }
+  .patterns i { width: 14px; height: 14px; border-radius: 3px; background: #2c313c; }
+  .patterns i.on { background: #ef4444; }
+  .patterns i.free { background: #6b7280; }
+  #board .chip.won { border-color: #3ddc84; background: #163b27; }
+</style>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
+import { createScene, createMatch, ease, textTexture, seeded, shuffle, burst, toast } from './common.js';
+
+const S = createScene({ camera: [-0.6, 4.2, 8.6], target: [-0.6, 2.1, -0.8], minDistance: 5, maxDistance: 16 });
+const LETTERS = 'BINGO', HEX = ['#3b82f6', '#ef4444', '#e9e4d8', '#22a35a', '#f59e0b'];
+const letterOf = (n) => LETTERS[Math.floor((n - 1) / 15)];
+const label = (n) => `${letterOf(n)} ${n}`;
+const MAX = 60, BOTS = 3;
+const nameOf = (s) => (match?.mode() === 'ai' ? (s ? `Computer ${s}` : 'You') : `Player ${s + 1}`);
+
+// ---------- cards: each player has 1 to 5, built from the game's seed, so every screen can check every claim ----------
+// winning patterns: X = must be marked (the free middle always is). Straight lines are the easiest, so they score least.
+const SHAPES = {
+  'Four corners': ['X...X', '.....', '.....', '.....', 'X...X'],
+  'Plus': ['..X..', '..X..', 'XXXXX', '..X..', '..X..'],
+  'Letter X': ['X...X', '.X.X.', '..X..', '.X.X.', 'X...X'],
+  'Frame': ['XXXXX', 'X...X', 'X...X', 'X...X', 'XXXXX'],
+  'Blackout': ['XXXXX', 'XXXXX', 'XXXXX', 'XXXXX', 'XXXXX'],
+};
+const POINTS = { Row: 10, Column: 10, Diagonal: 10, 'Four corners': 15, Plus: 25, 'Letter X': 30, Frame: 40, Blackout: 100 };
+const LINES = [];
+for (let k = 0; k < 5; k++) LINES.push({ name: 'Row', cells: [0, 1, 2, 3, 4].map((c) => [k, c]) }, { name: 'Column', cells: [0, 1, 2, 3, 4].map((r) => [r, k]) });
+LINES.push({ name: 'Diagonal', cells: [0, 1, 2, 3, 4].map((k) => [k, k]) }, { name: 'Diagonal', cells: [0, 1, 2, 3, 4].map((k) => [k, 4 - k]) });
+for (const [name, rows] of Object.entries(SHAPES)) LINES.push({ name, cells: rows.flatMap((row, r) => [...row].flatMap((x, c) => (x === 'X' ? [[r, c]] : []))) });
+const cards = new Map();
+let cardsOf = {}; // seat -> how many cards they chose (1 if they never said)
+function cardFor(s, j = 0) {
+  const key = s * 5 + j;
+  if (!cards.has(key)) {
+    const rnd = seeded((seed ^ Math.imul(key + 1, 0x9e3779b1)) | 0);
+    const cols = [0, 1, 2, 3, 4].map((c) => shuffle(Array.from({ length: 15 }, (_, i) => c * 15 + i + 1), rnd).slice(0, 5));
+    const card = [0, 1, 2, 3, 4].map((r) => cols.map((col) => col[r]));
+    card[2][2] = 0; // the free middle square
+    cards.set(key, card);
+  }
+  return cards.get(key);
+}
+const seatCards = (s) => Array.from({ length: cardsOf[s] || 1 }, (_, j) => cardFor(s, j));
+const missing = (card, line, have) => line.cells.filter(([r, c]) => card[r][c] && !have.has(card[r][c])).length;
+const toGo = (card, have) => Math.min(...LINES.map((l) => missing(card, l, have)));
+const seatToGo = (s, have) => Math.min(...seatCards(s).map((c) => toGo(c, have)));
+// the best pattern a card has completed (most points), so a blackout is scored as one
+const fullLine = (card, have) => LINES.filter((l) => !missing(card, l, have)).sort((x, y) => POINTS[y.name] - POINTS[x.name])[0];
+const isLine = (name) => ['Row', 'Column', 'Diagonal'].includes(name);
+
+// ---------- rules: the host's screen picks a seed and calls the balls; anyone may shout Bingo ----------
+let seed = 0, order = [], called = 0, phase = 'lobby', winners = [], winAt = 0, speed = 5, log = '', winBy = {}, winCard = {};
+let totals = {}, totalsKey = ''; // points across the rounds played in this room (or vs Computer session)
+const calledSet = (k = called) => new Set(order.slice(0, k));
+function apply(mv, s = 0) {
+  if (mv?.cards !== undefined) { // chosen in the lobby, before the cards are dealt
+    if (phase !== 'lobby' || ![1, 2, 3, 4, 5].includes(mv.cards) || !Number.isInteger(s) || s < 0 || s >= MAX) return false;
+    cardsOf[s] = mv.cards; layoutCards();
+    return true;
+  }
+  if (mv?.seed !== undefined) {
+    if (phase !== 'lobby' || s !== 0 || !Number.isInteger(mv.seed) || ![3, 5, 8].includes(mv.speed)) return false;
+    seed = mv.seed; speed = mv.speed; cards.clear(); order = shuffle(Array.from({ length: 75 }, (_, i) => i + 1), seeded(seed));
+    if (match?.mode() === 'ai') for (let b = 1; b <= BOTS; b++) cardsOf[b] = 1 + Math.floor(Math.random() * 3); // the computers pick 1 to 3 cards
+    called = 0; phase = 'play'; log = 'Eyes down! Mark the numbers as they are called.';
+    lastCall = performance.now() + 2500; daubed = []; layoutCards(); drawBoard(); // a moment for the host's welcome before the first ball
+    callerPlay('Idle'); wave(3.2); say('Welcome!', 'Eyes down for Bingo'); speak('Welcome everyone! Eyes down for Bingo!');
+    return true;
+  }
+  if (mv?.call !== undefined) { // any screen may send the next call (in case the host leaves); duplicates are ignored
+    if (phase !== 'play' || mv.call !== called + 1 || called >= 75) return false;
+    called++; lastCall = performance.now(); log = `${label(order[called - 1])}`;
+    announce();
+    return true;
+  }
+  if (mv?.bingo) {
+    const at = mv.at, j = mv.card ?? 0;
+    if (!Number.isInteger(at) || at < 1 || at > called || !Number.isInteger(s) || s < 0 || winners.includes(s)) return false;
+    if (!Number.isInteger(j) || j < 0 || j >= (cardsOf[s] || 1)) return false;
+    if (phase === 'over' ? at !== winAt : phase !== 'play') return false; // a claim on the same ball as the winner shares the win
+    const best = fullLine(cardFor(s, j), calledSet(at));
+    if (!best) return false;
+    winners.push(s); winAt = at; phase = 'over'; winBy[s] = best.name; winCard[s] = j;
+    totals[s] = (totals[s] || 0) + POINTS[best.name];
+    log = `${winners.map((w) => `${nameOf(w)}: ${winBy[w]} +${POINTS[winBy[w]]}`).join(' & ')} on ${label(order[at - 1])}`;
+    celebrate(s);
+    return true;
+  }
+  return false;
+}
+function reset() {
+  seed = 0; order = []; called = 0; phase = 'lobby'; winners = []; winAt = 0; log = ''; winBy = {}; winCard = {}; cards.clear(); daubed = []; cardsOf = {};
+  const key = `${match?.mode()}:${match?.room()}`;
+  if (key !== totalsKey) { totals = {}; totalsKey = key; } // a new room starts a new scoreboard
+  starting = false; prefSent = false; botTimers.forEach(clearTimeout); botTimers = [];
+  layoutCards(); drawBoard(); clearBalls();
+  callerPlay('Idle');
+}
+function seats() { return match?.mode() === 'ai' ? 1 + BOTS : Math.max(1, match?.present().length || 1); }
+function result() {
+  if (phase !== 'over') return null;
+  return { text: `Bingo! ${winners.map((w) => `${nameOf(w)} ${w === mySeat() ? 'win' : 'wins'} with ${isLine(winBy[w]) ? `a ${winBy[w].toLowerCase()}` : winBy[w]} (+${POINTS[winBy[w]]} points)`).join(' & ')}`, winners };
+}
+
+// ---------- 3D: a little stage with the caller, the ball drum and the board of called numbers ----------
+const floor = new THREE.Mesh(new THREE.CircleGeometry(14, 64), new THREE.MeshStandardMaterial({ color: 0x5a2d3c, roughness: 0.9 }));
+floor.rotation.x = -Math.PI / 2; floor.receiveShadow = true;
+const wall = new THREE.Mesh(new THREE.PlaneGeometry(24, 10), new THREE.MeshStandardMaterial({ color: 0x2b1f3a, roughness: 0.95 }));
+wall.position.set(0, 5, -5.2);
+S.scene.add(floor, wall);
+const wood = new THREE.MeshStandardMaterial({ color: 0x8a5a33, roughness: 0.6 });
+const table = new THREE.Mesh(new RoundedBoxGeometry(4.4, 0.12, 1.4, 3, 0.04), wood);
+table.position.set(-0.3, 1.0, -1.7); table.castShadow = table.receiveShadow = true;
+const front = new THREE.Mesh(new THREE.BoxGeometry(4.4, 1.0, 0.06), new THREE.MeshStandardMaterial({ color: 0xb8323f, roughness: 0.7 }));
+front.position.set(-0.3, 0.5, -1.0); front.castShadow = true;
+S.scene.add(table, front);
+// marquee bulbs along the table front
+const bulbs = [];
+for (let k = 0; k < 14; k++) {
+  const b = new THREE.Mesh(new THREE.SphereGeometry(0.05, 10, 8), new THREE.MeshStandardMaterial({ color: 0xffe9a8, emissive: 0xffc94a, emissiveIntensity: 1 }));
+  b.position.set(-2.3 + k * (4 / 13), 0.92, -0.96); bulbs.push(b); S.scene.add(b);
+}
+S.onFrame(() => { const t = performance.now() / 180; bulbs.forEach((b, k) => (b.material.emissiveIntensity = phase === 'over' ? (Math.floor(t) + k) % 2 ? 1.6 : 0.1 : 0.6 + 0.5 * Math.sin(t / 3 + k))); });
+
+// the ball drum: wire rings on a stand, spinning, with balls rattling inside
+const brass = new THREE.MeshStandardMaterial({ color: 0xd4a73c, metalness: 0.85, roughness: 0.3 });
+const drum = new THREE.Group(), cage = new THREE.Group();
+for (let k = 0; k < 6; k++) { const ring = new THREE.Mesh(new THREE.TorusGeometry(0.55, 0.018, 6, 40), brass); ring.rotation.y = (k / 6) * Math.PI; cage.add(ring); }
+const axle = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 1.5, 8), brass); axle.rotation.z = Math.PI / 2;
+for (const x of [-0.7, 0.7]) { const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.05, 0.75, 8), brass); leg.position.set(x, -0.35, 0); drum.add(leg); }
+const handle = new THREE.Mesh(new THREE.TorusGeometry(0.12, 0.02, 6, 16), brass); handle.position.x = 0.78; handle.rotation.y = Math.PI / 2;
+drum.add(cage, axle, handle);
+drum.position.set(-1.5, 1.8, -1.8);
+S.scene.add(drum);
+const ballTex = new Map();
+function ballTexture(n) {
+  if (!ballTex.has(n)) ballTex.set(n, textTexture((g, w, h) => {
+    g.fillStyle = HEX[Math.floor((n - 1) / 15)]; g.fillRect(0, 0, w, h);
+    g.fillStyle = '#fff'; g.beginPath(); g.ellipse(w / 4, h / 2, w * 0.13, h * 0.3, 0, 0, Math.PI * 2); g.fill(); // a white disc on the front
+    g.beginPath(); g.ellipse(w * 0.75, h / 2, w * 0.13, h * 0.3, 0, 0, Math.PI * 2); g.fill();
+    g.fillStyle = '#1b1b22'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    for (const x of [w / 4, w * 0.75]) { g.font = '800 34px system-ui'; g.fillText(letterOf(n), x, h / 2 - 34); g.font = '900 64px system-ui'; g.fillText(n, x, h / 2 + 18); }
+  }, 512, 256));
+  return ballTex.get(n);
+}
+const ballGeo = new THREE.SphereGeometry(0.1, 20, 14);
+const rattle = Array.from({ length: 18 }, (_, k) => {
+  const m = new THREE.Mesh(ballGeo, new THREE.MeshStandardMaterial({ color: HEX[k % 5], roughness: 0.3 }));
+  m.userData.p = new THREE.Vector3((Math.random() - 0.5) * 0.6, -0.3 + Math.random() * 0.2, (Math.random() - 0.5) * 0.6);
+  cage.add(m); return m;
+});
+let spinBoost = 0;
+S.onFrame(() => {
+  const sp = 0.012 + spinBoost; spinBoost *= 0.97;
+  cage.rotation.x += sp; handle.rotation.x += sp;
+  rattle.forEach((m, k) => { // the balls tumble at the bottom of the turning cage
+    const t = performance.now() / 300 + k;
+    m.position.copy(m.userData.p).applyAxisAngle(new THREE.Vector3(1, 0, 0), -cage.rotation.x);
+    m.position.y += Math.sin(t * (1 + spinBoost * 20)) * 0.05;
+  });
+});
+
+// the board of called numbers, high on the wall
+const boardCanvas = textTexture(() => {}, 1600, 560), board = new THREE.Mesh(new THREE.PlaneGeometry(8, 2.8), new THREE.MeshStandardMaterial({ map: boardCanvas, emissive: 0xffffff, emissiveMap: boardCanvas, emissiveIntensity: 0.55 }));
+board.position.set(0, 3.75, -5.1);
+S.scene.add(board);
+function drawBoard() {
+  const g = boardCanvas.image.getContext('2d'), w = 1600, h = 560, have = calledSet(), last = order[called - 1];
+  g.fillStyle = '#16121f'; g.fillRect(0, 0, w, h);
+  g.strokeStyle = '#d4a73c'; g.lineWidth = 10; g.strokeRect(5, 5, w - 10, h - 10);
+  const cw = (w - 150) / 15, ch = (h - 40) / 5;
+  for (let r = 0; r < 5; r++) {
+    g.fillStyle = HEX[r]; g.beginPath(); g.arc(75, 20 + ch * r + ch / 2, 44, 0, Math.PI * 2); g.fill();
+    g.fillStyle = r === 2 ? '#1b1b22' : '#fff'; g.font = '900 58px system-ui'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(LETTERS[r], 75, 24 + ch * r + ch / 2);
+    for (let c = 0; c < 15; c++) {
+      const n = r * 15 + c + 1, x = 140 + c * cw + cw / 2, y = 20 + ch * r + ch / 2, on = have.has(n);
+      if (on) { g.fillStyle = n === last ? '#ffd54a' : '#7a5cff'; g.beginPath(); g.arc(x, y, Math.min(cw, ch) * 0.44, 0, Math.PI * 2); g.fill(); }
+      g.fillStyle = on ? (n === last ? '#1b1b22' : '#fff') : '#4b4560'; g.font = `800 ${on ? 44 : 38}px system-ui`; g.fillText(n, x, y + 2);
+    }
+  }
+  boardCanvas.needsUpdate = true;
+}
+
+// the caller: an animated host from Quaternius' Ultimate Animated Character Pack (CC0)
+let mixer = null, actions = {}, current = null, bones = {};
+function callerPlay(name, once = false) {
+  const a = actions[name]; if (!a) return;
+  if (current === a && !once) return;
+  a.reset(); a.setLoop(once ? THREE.LoopOnce : THREE.LoopRepeat); a.clampWhenFinished = once;
+  if (current) a.crossFadeFrom(current, 0.3, false);
+  a.play(); current = a;
+  if (once) setTimeout(() => current === a && phase !== 'over' && callerPlay('Idle'), a.getClip().duration * 1000 - 150);
+}
+new FBXLoader().loadAsync('../assets/caller/Suit_Male.fbx').then((fbx) => {
+  // the pack's characters are dark silhouettes; repaint him as a friendly host in a dark suit and red tie
+  const LOOK = { Skin: 0xe2ad84, Face: 0x1d1a22, Shirt: 0xf3f1ec, Black: 0x262a3a, Belt: 0x1b1d26, Details: 0xc0392b, Hair: 0x5a3620 };
+  fbx.traverse((o) => {
+    if (!o.isMesh) return;
+    o.castShadow = true; o.frustumCulled = false; // skinned meshes move outside their bind-pose bounds
+    const swap = (m) => new THREE.MeshStandardMaterial({ name: m.name, color: LOOK[m.name] ?? m.color, roughness: m.name === 'Hair' ? 0.8 : 0.55 });
+    o.material = Array.isArray(o.material) ? o.material.map(swap) : swap(o.material);
+  });
+  const holder = new THREE.Group(); holder.add(fbx);
+  fbx.scale.setScalar(2.0 / 230); // the rig is in centimetres (about 230 tall); bounding boxes of skinned meshes don't see that
+  holder.position.set(0.6, 0, -2.7); holder.rotation.y = -0.15;
+  S.scene.add(holder); window.bingo.caller = holder;
+  fbx.traverse((o) => o.isBone && (bones[o.name] = o));
+  mixer = new THREE.AnimationMixer(fbx);
+  for (const clip of fbx.animations) actions[clip.name.split('|').pop()] = mixer.clipAction(clip);
+  callerPlay(phase === 'over' ? 'Victory' : 'Idle');
+}).catch((e) => console.warn('caller model', e));
+let prev = performance.now();
+S.onFrame(() => {
+  const now = performance.now();
+  mixer?.update(Math.min(0.05, (now - prev) / 1000)); prev = now;
+  if (now < waveUntil + 400 && bones.UpperArmR) { // the pack has no wave clip, so the right arm is posed on top of the idle animation
+    const t = (now - waveStart) / 1000, w = Math.max(0, Math.min(1, t / 0.4, (waveUntil + 400 - now) / 400));
+    aim(bones.UpperArmR, bones.LowerArmR, new THREE.Vector3(-0.55, 1, 0.3), w);
+    aim(bones.LowerArmR, bones.FistR, new THREE.Vector3(-0.2 + Math.sin(t * 9) * 0.6, 1, 0.35), w);
+  }
+});
+// turn a bone so it points along a world direction (blended by w)
+const _a = new THREE.Vector3(), _b = new THREE.Vector3(), _q = new THREE.Quaternion(), _w = new THREE.Quaternion(), _p = new THREE.Quaternion();
+function aim(bone, child, dir, w) {
+  bone.updateWorldMatrix(true, true);
+  bone.getWorldPosition(_a); child.getWorldPosition(_b);
+  _q.setFromUnitVectors(_b.sub(_a).normalize(), dir.normalize());
+  bone.getWorldQuaternion(_w); bone.parent.getWorldQuaternion(_p).invert();
+  bone.quaternion.slerp(_p.multiply(_q.multiply(_w)), w);
+  bone.updateMatrixWorld(true);
+}
+let waveUntil = 0, waveStart = 0;
+function wave(sec = 3) { waveStart = performance.now(); waveUntil = waveStart + sec * 1000; }
+
+// a speech bubble over the caller
+const bubbleTex = textTexture(() => {}, 512, 256);
+const bubble = new THREE.Sprite(new THREE.SpriteMaterial({ map: bubbleTex, transparent: true, depthTest: false }));
+bubble.scale.set(1.9, 0.95, 1); bubble.position.set(1.7, 3.3, -2.4); bubble.visible = false;
+S.scene.add(bubble);
+function say(text, sub = '') {
+  const g = bubbleTex.image.getContext('2d');
+  g.clearRect(0, 0, 512, 256);
+  g.fillStyle = '#fffdf6'; g.strokeStyle = '#1b1b22'; g.lineWidth = 8;
+  g.beginPath(); g.roundRect(12, 12, 488, 180, 40); g.moveTo(90, 188); g.lineTo(60, 244); g.lineTo(150, 188); g.fill(); g.stroke();
+  g.fillStyle = '#fffdf6'; g.fillRect(84, 180, 72, 14);
+  g.fillStyle = '#1b1b22'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.font = `900 ${sub ? 76 : 88}px system-ui`; g.fillText(text, 256, sub ? 84 : 102);
+  if (sub) { g.font = '700 34px system-ui'; g.fillText(sub, 256, 152); }
+  bubbleTex.needsUpdate = true; bubble.visible = true;
+  S.tween(bubble, 0.35, (t) => bubble.scale.set(1.9 * ease.out(t), 0.95 * ease.out(t), 1));
+}
+// spoken calls, so you can keep your eyes on your card
+let voice = localStorage.getItem('bingo-voice') !== 'off';
+function speak(text) {
+  if (!voice || !window.speechSynthesis) return;
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(text); u.rate = 0.95; u.pitch = 0.9;
+  speechSynthesis.speak(u);
+}
+
+// the called ball: out of the drum, held up big, then down onto the rail of recent balls
+const rail = [];
+function clearBalls() { for (const m of rail) S.scene.remove(m); if (flying) S.scene.remove(flying); flying = null; rail.length = 0; bubble.visible = false; }
+let flying = null;
+function toRail(m) {
+  if (flying === m) flying = null;
+  m.userData.spin = 0;
+  rail.unshift(m);
+  while (rail.length > 6) S.scene.remove(rail.pop());
+  rail.forEach((r, k) => { const p0 = r.position.clone(), s0 = r.scale.x, to = railSpot(k); S.tween(r, 0.6, (t) => { r.position.lerpVectors(p0, to, ease.inOut(t)); r.scale.setScalar(s0 + (1 - s0) * ease.inOut(t)); }); });
+}
+S.onFrame(() => { for (const m of [...rail, flying]) if (m) { m.lookAt(S.camera.position); m.rotateX(m.userData.spin || 0); } }); // the numbers always face you; spin only while tumbling out
+function railSpot(k) { return new THREE.Vector3(1.1 + k * 0.38, 1.32, -1.25); }
+let shownCall = 0;
+function announce() { // runs after the move; during a replay only the latest ball is animated
+  drawBoard(); refresh();
+  queueMicrotask(() => {
+    if (shownCall === called || phase === 'lobby') return;
+    shownCall = called;
+    const n = order[called - 1];
+    spinBoost = 0.25; callerPlay('PickUp', true);
+    say(label(n), CALLS[n] ?? ''); speak(`${letterOf(n)}, ${n}`);
+    const m = new THREE.Mesh(new THREE.SphereGeometry(0.17, 28, 20), new THREE.MeshStandardMaterial({ map: ballTexture(n), roughness: 0.25 }));
+    m.castShadow = true;
+    S.scene.add(m);
+    if (flying) toRail(flying); // the previous ball makes room
+    flying = m;
+    const a = drum.position.clone(), b = new THREE.Vector3(-0.75, 2.75, -0.6);
+    S.tween(m, 0.9, (t) => { m.position.lerpVectors(a, b, ease.out(t)); m.position.y += Math.sin(Math.PI * t) * 0.6; m.scale.setScalar(1 + ease.out(t) * 1.6); m.userData.spin = (1 - t) * 6; }, () => {
+      setTimeout(() => flying === m && toRail(m), Math.min(1800, speed * 400));
+    });
+  });
+}
+// a few traditional bingo nicknames
+const CALLS = { 1: 'Kelly’s eye', 7: 'Lucky seven', 11: 'Legs eleven', 22: 'Two little ducks', 45: 'Halfway there', 66: 'Clickety click', 69: 'Either way up', 75: 'Last one' };
+
+// ---------- your cards ----------
+const CW = 3.0, CH = 3.6, HEAD = 0.17; // HEAD: share of the card taken by the B I N G O header
+const desk = new THREE.Mesh(new RoundedBoxGeometry(5, 0.1, 2.6, 2, 0.04), wood);
+desk.receiveShadow = true;
+S.scene.add(desk);
+const backMat = new THREE.MeshStandardMaterial({ color: 0x1d4ed8, roughness: 0.6 });
+const cardObjs = []; // the card meshes on screen: { group, mesh, tex, chips }
+function makeCard(j) {
+  const tex = textTexture(() => {}, 500, 600);
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(CW, CH), new THREE.MeshStandardMaterial({ map: tex, roughness: 0.7 }));
+  const back = new THREE.Mesh(new RoundedBoxGeometry(CW + 0.16, CH + 0.16, 0.06, 2, 0.03), backMat);
+  back.position.z = -0.035; back.castShadow = true; mesh.userData.j = j;
+  const group = new THREE.Group(); group.add(mesh, back);
+  S.scene.add(group);
+  return { group, mesh, tex, chips: new Map() };
+}
+let daubed = [], autoDaub = localStorage.getItem('bingo-auto') === 'on'; // daubed[j]: numbers marked on card j
+const mySeat = () => (match?.mode() === 'ai' ? 0 : match?.seat());
+const seated = () => mySeat() !== null && mySeat() !== undefined;
+const myCount = () => (seated() ? cardsOf[mySeat()] || 1 : 1);
+const myCards = () => (phase !== 'lobby' && seated() ? seatCards(mySeat()) : null);
+const marks = (j) => (daubed[j] ??= new Set());
+const cellUV = (r, c) => [(c + 0.5) / 5, 1 - HEAD - (r + 0.5) * (1 - HEAD) / 5];
+// one card is held up on the left; several are stood in a row in front of the stage
+function layoutCards() {
+  const k = myCount();
+  while (cardObjs.length < k) cardObjs.push(makeCard(cardObjs.length));
+  cardObjs.forEach((o, j) => (o.group.visible = j < k));
+  if (k === 1) {
+    cardObjs[0].group.position.set(-3.1, 1.8, 1.9); cardObjs[0].group.rotation.set(-0.45, 0.42, 0.08); cardObjs[0].group.scale.setScalar(0.78);
+    desk.position.set(-3.1, 0, 2.2); desk.scale.set(0.7, 1, 1);
+  } else {
+    const sc = k <= 3 ? 0.56 : 0.41, tilt = 0.75, gap = CW * sc + 0.14, x0 = -0.9 - ((k - 1) * gap) / 2; // left of centre: the BINGO button sits on the right
+    cardObjs.slice(0, k).forEach((o, j) => {
+      const x = x0 + j * gap;
+      o.group.position.set(x, 0.55 + (CH * sc / 2) * Math.cos(tilt), 2.7); o.group.scale.setScalar(sc); // leaning back on the desk
+      o.group.rotation.set(-tilt, Math.atan2(S.camera.position.x - x, S.camera.position.z - 2.7) * 0.6, 0, 'YXZ');
+    });
+    desk.position.set(-0.9, 0.4, 2.9); desk.scale.set(Math.max(1.2, (k * gap) / 4.6), 1, 0.8);
+  }
+  drawCards();
+}
+function drawCards() {
+  const list = myCards();
+  cardObjs.forEach((o, j) => {
+    if (!o.group.visible) return;
+    const g = o.tex.image.getContext('2d'), w = 500, h = 600, card = list?.[j], hh = h * HEAD, cw = w / 5, ch = (h - hh) / 5;
+    g.fillStyle = '#fbf8ef'; g.fillRect(0, 0, w, h);
+    for (let c = 0; c < 5; c++) { g.fillStyle = HEX[c]; g.fillRect(c * cw, 0, cw, hh); g.fillStyle = c === 2 ? '#1b1b22' : '#fff'; g.font = '900 70px system-ui'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(LETTERS[c], c * cw + cw / 2, hh / 2 + 4); }
+    const won = card && winners.includes(mySeat()) && winCard[mySeat()] === j ? fullLine(card, calledSet(winAt))?.cells : null;
+    for (let r = 0; r < 5; r++) for (let c = 0; c < 5; c++) {
+      const x = c * cw, y = hh + r * ch, n = card?.[r][c];
+      if (won?.some(([a, b]) => a === r && b === c)) { g.fillStyle = '#c8f7d4'; g.fillRect(x, y, cw, ch); }
+      g.strokeStyle = '#c9c0ad'; g.lineWidth = 3; g.strokeRect(x, y, cw, ch);
+      g.fillStyle = '#1b1b22'; g.textAlign = 'center'; g.textBaseline = 'middle';
+      if (!card) continue;
+      if (n === 0) { g.fillStyle = '#ef4444'; g.font = '900 30px system-ui'; g.fillText('FREE', x + cw / 2, y + ch / 2); continue; }
+      g.font = '800 50px system-ui'; g.fillText(n, x + cw / 2, y + ch / 2 + 3);
+    }
+    if (!card) {
+      g.fillStyle = 'rgba(27,27,34,.75)'; g.font = '800 34px system-ui';
+      const lines = phase === 'lobby' ? [myCount() > 1 ? `Card ${j + 1} arrives` : 'Your card arrives', 'when the game starts'] : ['Watching', '(the room is full)'];
+      lines.forEach((t, k) => g.fillText(t, w / 2, h * (0.55 + k * 0.08)));
+    }
+    o.tex.needsUpdate = true;
+    syncChips(o, j, card);
+  });
+}
+// daubs: translucent red chips that drop onto marked numbers
+const chipGeo = new THREE.CylinderGeometry(0.22, 0.22, 0.04, 24), chipMat = new THREE.MeshStandardMaterial({ color: 0xe11d48, transparent: true, opacity: 0.6, roughness: 0.3 });
+function syncChips(o, j, card) {
+  for (const [n, m] of o.chips) if (!card || !marks(j).has(n)) { o.mesh.remove(m); o.chips.delete(n); }
+  if (!card) return;
+  for (let r = 0; r < 5; r++) for (let c = 0; c < 5; c++) {
+    const n = card[r][c];
+    if (!n || !marks(j).has(n) || o.chips.has(n)) continue;
+    const [u, v] = cellUV(r, c), m = new THREE.Mesh(chipGeo, chipMat);
+    m.rotation.x = Math.PI / 2; m.position.set((u - 0.5) * CW, (v - 0.5) * CH, 0.6);
+    o.mesh.add(m); o.chips.set(n, m);
+    S.tween(m, 0.35, (t) => (m.position.z = 0.6 - 0.57 * ease.bounce(t)));
+  }
+}
+function daub(j, n) {
+  if (!n || marks(j).has(n)) return;
+  marks(j).add(n); drawCards();
+  const got = fullLine(myCards()[j], marks(j));
+  if (got) toast(`${got.name} on card ${j + 1}: ${POINTS[got.name]} points! Shout BINGO, or risk waiting for a bigger pattern`);
+}
+const visibleMeshes = () => cardObjs.filter((o) => o.group.visible).map((o) => o.mesh);
+S.onClick((e) => {
+  const list = myCards(), h = list && phase === 'play' && S.pick(e, visibleMeshes());
+  if (!h) return;
+  const j = h.object.userData.j, card = list[j];
+  const c = Math.floor(h.uv.x * 5), r = Math.floor((1 - HEAD - h.uv.y) / ((1 - HEAD) / 5));
+  if (r < 0 || r > 4 || c < 0 || c > 4) return;
+  const n = card[r][c];
+  if (!n) return;
+  if (marks(j).has(n)) { marks(j).delete(n); drawCards(); return; } // tap again to lift a chip
+  if (!calledSet().has(n)) { toast(`${label(n)} hasn't been called yet`); return; }
+  daub(j, n);
+});
+S.onHover((e) => { S.canvas.style.cursor = myCards() && phase === 'play' && S.pick(e, visibleMeshes()) ? 'pointer' : ''; });
+// your best claim right now: the card whose marked, called numbers make the highest-scoring pattern
+function bestClaim() {
+  const have = calledSet();
+  let best = null;
+  myCards()?.forEach((card, j) => {
+    const got = fullLine(card, new Set([...marks(j)].filter((n) => have.has(n))));
+    if (got && (!best || POINTS[got.name] > POINTS[best.got.name])) best = { j, got };
+  });
+  return best;
+}
+
+function celebrate(s) {
+  callerPlay('Victory');
+  say('BINGO!', nameOf(s)); speak(`Bingo! ${nameOf(s)} wins!`);
+  burst(S, new THREE.Vector3(0, 3, -1.5), { count: 160, speed: 7, color: 0xffd54a });
+  if (s === mySeat() && cardObjs[winCard[s]]) burst(S, cardObjs[winCard[s]].group.position.clone().setY(2.2), { count: 120, speed: 5, color: 0x3ddc84 });
+  drawCards(); refresh();
+}
+
+// ---------- computer players (vs Computer): they mark everything and shout after a moment ----------
+let botTimers = [];
+function botsListen() {
+  if (match?.mode() !== 'ai' || phase !== 'play') return;
+  const have = calledSet();
+  for (let b = 1; b <= BOTS; b++) {
+    const j = seatCards(b).findIndex((card) => fullLine(card, have));
+    if (j < 0) continue;
+    const at = called;
+    botTimers.push(setTimeout(() => { if (rules.apply({ bingo: true, at, card: j }, b)) match.status(); }, 2000 + Math.random() * 1000)); // 2-3 s: you have a moment to beat them
+  }
+}
+
+// ---------- match ----------
+const $ = (id) => document.getElementById(id);
+let match, lastCall = 0, starting = false, prefSent = false;
+let pref = Math.min(5, Math.max(1, +localStorage.getItem('bingo-cards') || 1)); // how many cards you'd like
+const POINT_LIST = `Line (row, column or diagonal) ${POINTS.Row} · ${Object.keys(SHAPES).map((n) => `${n} ${POINTS[n]}`).join(' · ')}`;
+const rules = {
+  open: true, apply, reset, result, turn: () => 0, ai: () => null,
+  describe: () => {
+    if (phase === 'lobby') return match?.mode() === 'online' ? `Lobby: ${seats()} player${seats() > 1 ? 's' : ''} here · pick your cards · ${mySeat() === 0 ? 'press Start when everyone has joined' : 'waiting for Player 1 to start'}` : 'Pick how many cards you want, then press Start';
+    if (phase === 'over') return log;
+    return `Ball ${called} of 75${called ? ` · ${label(order[called - 1])}` : ''}${myCards() ? ` · you need ${Math.min(...myCards().map((c, j) => toGo(c, marks(j))))} more` : ''}`;
+  },
+  info: () => `<table class="stats"><tr><th>Player</th><th>Cards</th><th>To go</th><th>Points</th></tr>${standings().map(([s, k]) => `<tr><td>${nameOf(s)}${s === mySeat() ? ' <b>(you)</b>' : ''}</td><td>${cardsOf[s] || 1}</td><td>${phase === 'lobby' ? '' : winners.includes(s) ? `BINGO! ${winBy[s]}` : k}</td><td>${totals[s] || 0}</td></tr>`).join('')}</table><p>${POINT_LIST}</p>`,
+};
+function standings() { // how close everyone is, counting every called number (whether they marked it or not)
+  const have = calledSet();
+  return Array.from({ length: seats() }, (_, s) => [s, phase === 'lobby' ? 0 : seatToGo(s, have)]);
+}
+reset();
+match = createMatch({
+  game: 'bingo', title: 'Bingo', names: Array.from({ length: MAX }, (_, s) => `Player ${s + 1}`), players: [1, 1], modes: ['ai', 'online'],
+  actions: `<span id="cardPick" role="group" aria-label="Number of cards">Cards ${[1, 2, 3, 4, 5].map((k) => `<button data-cards="${k}" aria-pressed="false">${k}</button>`).join('')}</span>
+    <button id="start" class="go" hidden>Start game</button><button id="voice" aria-pressed="true">Voice on</button>`,
+  settings: `<label>Time between balls <select id="speed"><option value="3">3 seconds</option><option value="5" selected>5 seconds</option><option value="8">8 seconds</option></select></label>
+    <label><input type="checkbox" id="auto"> Mark my cards automatically</label>
+    <p class="help">Online, the ball speed is set by Player 1 (the host) when they press Start.</p>`,
+  bottom: '<div id="board" class="chips"></div>',
+  help: `<p>The caller draws balls from the drum: B 1–15, I 16–30, N 31–45, G 46–60, O 61–75.</p>
+    <ul><li>Before the game starts, choose how many cards to play (1 to 5). More cards, more chances, more to keep track of!</li>
+    <li>Click a number on a card to mark it when it's called. The middle square is free.</li>
+    <li>Complete a winning pattern, then press the big <b>BINGO!</b> button before anyone else does. Only marked, called numbers count. The first Bingo ends the round.</li>
+    <li>Bigger patterns score more. A straight line is quickest but worth the least, so holding out for a bigger one is a gamble! Points: ${POINT_LIST}.</li></ul>
+    <div class="patterns">${Object.entries(SHAPES).map(([n, rows]) => `<figure><div>${rows.join('').split('').map((x, i) => `<i class="${x === 'X' && i !== 12 ? 'on' : i === 12 ? 'free' : ''}"></i>`).join('')}</div><figcaption>${n} · ${POINTS[n]}</figcaption></figure>`).join('')}</div><ul>
+    <li><b>Online</b> works as a lobby: Player 1 creates a room and everyone else joins with the code (up to 60 players). When everyone is in, Player 1 presses <b>Start</b>. Late arrivals still get a card. Points add up over the rounds played in the room.</li>
+    <li>If two players shout Bingo on the same ball, they both score.</li>
+    <li><b>vs Computer</b>: you play against 3 computer players with 1 to 3 cards each. They are quick, but not instant!</li></ul>`,
+  rules,
+});
+document.body.insertAdjacentHTML('beforeend', '<button id="bingo" aria-label="Shout Bingo" hidden>BINGO!</button><div id="winCards" role="region" aria-label="Winning cards" hidden></div>'); // big, on the right, easy to hit
+$('speed').value = localStorage.getItem('bingo-speed') || '5';
+$('speed').onchange = () => localStorage.setItem('bingo-speed', $('speed').value);
+$('auto').checked = autoDaub;
+$('auto').onchange = () => { autoDaub = $('auto').checked; localStorage.setItem('bingo-auto', autoDaub ? 'on' : 'off'); };
+const showVoice = () => { $('voice').textContent = voice ? 'Voice on' : 'Voice off'; $('voice').setAttribute('aria-pressed', voice); };
+$('voice').onclick = () => { voice = !voice; localStorage.setItem('bingo-voice', voice ? 'on' : 'off'); if (!voice) speechSynthesis?.cancel(); showVoice(); };
+showVoice();
+$('cardPick').onclick = (e) => {
+  const k = +e.target.closest('[data-cards]')?.dataset.cards;
+  if (!k || phase !== 'lobby') return;
+  pref = k; localStorage.setItem('bingo-cards', k);
+  prefSent = true; match.submit({ cards: k });
+  refresh();
+};
+$('start').onclick = () => startGame();
+$('bingo').onclick = () => {
+  if (!myCards() || phase !== 'play') return;
+  const best = bestClaim();
+  if (!best) { toast('No winning pattern marked yet. Keep listening!'); return; }
+  match.submit({ bingo: true, at: called, card: best.j });
+};
+function startGame() {
+  if (phase !== 'lobby' || starting || mySeat() !== 0 || !match.canPlay()) return;
+  starting = true;
+  match.submit({ seed: Math.floor(Math.random() * 2 ** 31), speed: +$('speed').value });
+}
+// when a Bingo is confirmed, everyone sees the winning card: called numbers in pink, the winning pattern in green
+let shownWin = '';
+function showWinningCards() {
+  const key = phase === 'over' ? `${winAt}:${winners.join(',')}` : '';
+  if (key === shownWin) return;
+  shownWin = key;
+  const box = $('winCards');
+  box.hidden = !key;
+  if (!key) { box.innerHTML = ''; return; }
+  const have = calledSet(winAt);
+  box.innerHTML = winners.map((w) => {
+    const card = cardFor(w, winCard[w]), win = fullLine(card, have).cells;
+    const cells = card.flatMap((row, r) => row.map((n, c) => {
+      const cls = win.some(([a, b]) => a === r && b === c) ? 'win' : n && have.has(n) ? 'called' : '';
+      return `<span class="${cls}${n ? '' : ' free'}">${n || 'FREE'}</span>`;
+    })).join('');
+    const head = [...LETTERS].map((l, c) => `<span class="head" style="background:${HEX[c]};${c === 2 ? 'color:#1b1b22' : ''}">${l}</span>`).join('');
+    return `<div class="wc"><h3>${nameOf(w)}${w === mySeat() ? ' (you!)' : ''}</h3><p>${winBy[w]} · +${POINTS[winBy[w]]} points${(cardsOf[w] || 1) > 1 ? ` · card ${winCard[w] + 1}` : ''}</p><div class="grid">${head}${cells}</div></div>`;
+  }).join('');
+}
+let lastRefresh = '';
+function refresh() {
+  if (!match) return;
+  const online = match.mode() === 'online', lobby = phase === 'lobby', inRoom = !online || !!match.room();
+  $('start').hidden = !(lobby && mySeat() === 0 && inRoom);
+  $('cardPick').hidden = !(lobby && seated() && inRoom);
+  for (const b of document.querySelectorAll('[data-cards]')) b.setAttribute('aria-pressed', +b.dataset.cards === myCount());
+  if ($('bingo')) { $('bingo').disabled = phase !== 'play' || !myCards(); $('bingo').hidden = phase !== 'play'; }
+  showWinningCards();
+  if (autoDaub && myCards() && phase === 'play') { const have = calledSet(); myCards().forEach((card, j) => { for (const n of card.flat()) if (n && have.has(n) && !marks(j).has(n)) daub(j, n); }); }
+  const html = lobby ? '' : standings().sort((a, b) => a[1] - b[1]).slice(0, 12)
+    .map(([s, k]) => `<span class="chip${winners.includes(s) ? ' won' : k === 1 ? ' near' : ''}">${nameOf(s)}: ${winners.includes(s) ? `BINGO! +${POINTS[winBy[s]]}` : `${k} to go`}${totals[s] ? ` · ${totals[s]} pts` : ''}</span>`).join('') + (seats() > 12 ? `<span class="chip">+${seats() - 12} more</span>` : '');
+  if (html !== lastRefresh) { $('board').innerHTML = lastRefresh = html; $('board').parentElement.hidden = !html; }
+  match.status();
+}
+// the caller's clock: the host's screen calls each ball; if the host has gone quiet, the other screens step in
+setInterval(() => {
+  if (!match) return;
+  const online = match.mode() === 'online';
+  // arriving in a lobby, tell the room how many cards you'd like (your saved choice)
+  if (phase === 'lobby' && !prefSent && seated() && match.canPlay() && (!online || match.room()) && myCount() !== pref) { prefSent = true; match.submit({ cards: pref }); }
+  if (phase === 'play' && called < 75 && match.canPlay()) {
+    const s = mySeat(), wait = speed * 1000 * (s === 0 ? 1 : 2.5) + (s || 0) * 300;
+    if (performance.now() - lastCall > wait && (s === 0 || online)) { lastCall = performance.now(); match.submit({ call: called + 1 }); botsListen(); }
+  }
+  refresh();
+}, 250);
+window.bingo = { S, wave, rail,  check: (card, nums) => fullLine(card, new Set(nums))?.name ?? null, state: () => ({ phase, called, winners, winBy, totals, cardsOf, seats: seats(), seat: mySeat(), cards: myCards(), order: order.slice(0, called) }), match, daub, rules, start: startGame }; // for testing in the console
+</script>
+</body>
+</html>

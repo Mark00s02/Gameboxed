@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sudoku</title>
+<link rel="stylesheet" href="common.css">
+<style>
+  .pad { display: flex; gap: 6px; }
+  .pad button { min-width: 42px; padding: 10px 0; font-size: 17px; font-variant-numeric: tabular-nums; }
+  @media (max-width: 520px) { .pad button { min-width: 28px; font-size: 15px; } }
+</style>
+<script type="importmap">
+{ "imports": { "three": "https://unpkg.com/three@0.170.0/build/three.module.js", "three/addons/": "https://unpkg.com/three@0.170.0/examples/jsm/" } }
+</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { createScene, createMatch, ease, burst, textTexture } from './common.js';
+
+const S = createScene({ camera: [0, 12.5, 8.5], target: [0, 0, 0.4], minDistance: 7, maxDistance: 26 });
+
+// ---------- puzzle generator ----------
+const rowOf = (i) => Math.floor(i / 9), colOf = (i) => i % 9, boxOf = (i) => Math.floor(rowOf(i) / 3) * 3 + Math.floor(colOf(i) / 3);
+const UNITS = [];
+for (let k = 0; k < 9; k++) {
+  UNITS.push({ name: 'row', cells: [...Array(9)].map((_, j) => k * 9 + j) });
+  UNITS.push({ name: 'column', cells: [...Array(9)].map((_, j) => j * 9 + k) });
+  UNITS.push({ name: 'box', cells: [...Array(9)].map((_, j) => (Math.floor(k / 3) * 3 + Math.floor(j / 3)) * 9 + (k % 3) * 3 + (j % 3)) });
+}
+const PEERS = [...Array(81)].map((_, i) => [...new Set(UNITS.filter((u) => u.cells.includes(i)).flatMap((u) => u.cells))].filter((j) => j !== i));
+const shuffle = (a) => { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+function candidates(g, i) {
+  const used = new Set(PEERS[i].map((j) => g[j]));
+  return [1, 2, 3, 4, 5, 6, 7, 8, 9].filter((v) => !used.has(v));
+}
+// Counts solutions up to `limit`; when it stops early the grid is left filled with the solution it found.
+function solve(g, limit, random) {
+  let best = -1, bestC = null;
+  for (let i = 0; i < 81; i++) {
+    if (g[i]) continue;
+    const c = candidates(g, i);
+    if (!c.length) return 0;
+    if (!bestC || c.length < bestC.length) { best = i; bestC = c; if (c.length === 1) break; }
+  }
+  if (best < 0) return 1;
+  if (random) shuffle(bestC);
+  let n = 0;
+  for (const v of bestC) { g[best] = v; n += solve(g, limit - n, random); if (n >= limit) return n; }
+  g[best] = 0;
+  return n;
+}
+function generate(holes) {
+  const sol = Array(81).fill(0);
+  solve(sol, 1, true);
+  const puz = sol.slice();
+  let removed = 0;
+  for (const i of shuffle([...Array(81).keys()])) {
+    if (removed >= holes) break;
+    const v = puz[i]; puz[i] = 0;
+    if (solve(puz.slice(), 2, false) === 1) removed++; else puz[i] = v; // keep only puzzles with one answer
+  }
+  return { sol, puz };
+}
+{ // self-check: a generated puzzle has one answer and that answer obeys the rules
+  const { sol, puz } = generate(40);
+  console.assert(UNITS.every((u) => new Set(u.cells.map((i) => sol[i])).size === 9), 'solution breaks a rule');
+  console.assert(solve(puz.slice(), 2, false) === 1, 'puzzle should have exactly one solution');
+}
+
+// ---------- state ----------
+const LEVELS = { Easy: 36, Medium: 46, Hard: 54 };
+let level = 'Easy', sol, puz, board, mistakes, started, done, selected = 40;
+const celebrated = new Set();
+
+// ---------- 3D tiles ----------
+const base = new THREE.Mesh(new RoundedBoxGeometry(10.4, 0.4, 10.4, 3, 0.15), new THREE.MeshStandardMaterial({ color: 0x2a2f3a, roughness: 0.6 }));
+base.position.y = -0.3; base.receiveShadow = true;
+S.scene.add(base);
+const tileGeo = new RoundedBoxGeometry(0.92, 0.32, 0.92, 3, 0.07);
+const sideMat = new THREE.MeshStandardMaterial({ color: 0xe9e4da, roughness: 0.5 });
+const texCache = {};
+const digitTex = (d, style) => texCache[d + style] ??= textTexture((g, w) => {
+  g.fillStyle = '#ffffff'; g.fillRect(0, 0, w, w);
+  if (!d) return;
+  g.fillStyle = { given: '#22252c', user: '#2f6fd6', wrong: '#d63a3a' }[style];
+  g.font = `${style === 'given' ? 700 : 500} ${w * 0.62}px system-ui`;
+  g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillText(d, w / 2, w * 0.54);
+}, 128, 128);
+const tilePos = (i) => new THREE.Vector3(colOf(i) - 4 + (Math.floor(colOf(i) / 3) - 1) * 0.14, 0, rowOf(i) - 4 + (Math.floor(rowOf(i) / 3) - 1) * 0.14);
+const tiles = [...Array(81)].map((_, i) => {
+  const top = new THREE.MeshStandardMaterial({ roughness: 0.45 });
+  const t = new THREE.Mesh(tileGeo, [sideMat, sideMat, top, sideMat, sideMat, sideMat]);
+  t.position.copy(tilePos(i));
+  t.castShadow = t.receiveShadow = true;
+  t.userData = { i, top, lift: 0, jump: 0, spin: 0, shake: 0 };
+  S.scene.add(t);
+  return t;
+});
+const TINT = { plain: 0xffffff, given: 0xf1ede4, peer: 0xdde6fb, same: 0xffe7a3, sel: 0xa9c6ff, gold: 0xffd34d };
+
+function paint() {
+  const sd = board[selected];
+  tiles.forEach((t, i) => {
+    const d = board[i], style = puz[i] ? 'given' : d && d !== sol[i] ? 'wrong' : 'user';
+    t.userData.top.map = digitTex(d, style);
+    const tint = i === selected ? TINT.sel : d && d === sd ? TINT.same : PEERS[selected].includes(i) ? TINT.peer : puz[i] ? TINT.given : TINT.plain;
+    if (!t.userData.flash) t.userData.top.color.setHex(tint);
+    t.userData.tint = tint;
+    t.userData.lift = i === selected ? 0.18 : 0;
+  });
+}
+// all motion comes from a few numbers per tile, eased every frame
+S.onFrame((dt) => {
+  const now = performance.now() / 1000;
+  for (const t of tiles) {
+    const u = t.userData;
+    u.liftNow = (u.liftNow ?? 0) + (u.lift - (u.liftNow ?? 0)) * Math.min(1, dt * 14);
+    t.position.y = u.liftNow + u.jump;
+    t.rotation.y = u.spin;
+    t.position.x = tilePos(u.i).x + (u.shake > now ? Math.sin(now * 60) * 0.08 * (u.shake - now) / 0.4 : 0);
+  }
+});
+
+// A finished row/column/box: tiles leap in a wave from the cell you just filled, spin, flash gold and throw sparks.
+function celebrate(cells, from, big = false) {
+  const order = cells.map((i) => ({ i, d: Math.hypot(rowOf(i) - rowOf(from), colOf(i) - colOf(from)) }));
+  const gap = big ? 0.06 : 0.07, height = big ? 1.4 : 0.9, dur = 0.7 + Math.max(...order.map((o) => o.d)) * gap;
+  for (const { i, d } of order) {
+    const u = tiles[i].userData;
+    u.flash = true;
+    setTimeout(() => burst(S, tiles[i].position.clone().setY(0.9), { color: big ? [0xff6b6b, 0x6bc5ff, 0xffd34d, 0x8be38b][i % 4] : 0xffd34d, count: big ? 24 : 12, speed: big ? 5 : 3, life: 0.9 }), d * gap * 1000 + 150);
+  }
+  S.tween('celebrate' + cells.join(), dur, (t) => {
+    for (const { i, d } of order) {
+      const u = tiles[i].userData, k = Math.min(1, Math.max(0, (t * dur - d * gap) / 0.7));
+      u.jump = Math.sin(Math.PI * k) * height;
+      u.spin = ease.inOut(k) * Math.PI * 2;
+      u.top.color.setHex(k > 0 && k < 1 ? TINT.gold : u.tint);
+    }
+  }, () => { for (const { i } of order) { const u = tiles[i].userData; u.jump = 0; u.spin = 0; u.flash = false; u.top.color.setHex(u.tint); } });
+}
+
+// ---------- rules ----------
+function apply(mv) {
+  const i = mv?.cell, d = mv?.digit;
+  if (!Number.isInteger(i) || i < 0 || i > 80 || !Number.isInteger(d) || d < 0 || d > 9 || puz[i] || done) return false;
+  board[i] = d;
+  selected = i;
+  if (d && d !== sol[i]) { mistakes++; tiles[i].userData.shake = performance.now() / 1000 + 0.4; }
+  paint();
+  if (d === sol[i]) {
+    for (const [k, u] of UNITS.entries()) {
+      if (!celebrated.has(k) && u.cells.includes(i) && u.cells.every((j) => board[j] === sol[j])) { celebrated.add(k); celebrate(u.cells, i); }
+    }
+    if (board.every((v, j) => v === sol[j])) { done = (performance.now() - started) / 1000; setTimeout(() => celebrate([...Array(81).keys()], 40, true), 700); }
+  }
+  return true;
+}
+function reset() {
+  ({ sol, puz } = generate(LEVELS[level]));
+  board = puz.slice(); mistakes = 0; started = performance.now(); done = 0; celebrated.clear();
+  for (const [k, u] of UNITS.entries()) if (u.cells.every((j) => puz[j])) celebrated.add(k); // already full at the start
+  selected = puz.indexOf(0);
+  paint();
+  // deal the tiles in: each drops in with a little delay
+  tiles.forEach((t, i) => { t.userData.jump = 3; S.tween('deal' + i, 0.5 + (rowOf(i) + colOf(i)) * 0.025, (k) => (t.userData.jump = 3 * (1 - ease.bounce(k)))); });
+}
+const fmt = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+
+reset(); // first puzzle, before the panel asks for the status
+const match = createMatch({
+  game: 'sudoku', title: 'Sudoku', names: ['You', 'You'], modes: ['local'],
+  settings: `<div class="seg levels" role="group" aria-label="Difficulty">${Object.keys(LEVELS).map((l) => `<button data-level="${l}" aria-pressed="${l === level}">${l}</button>`).join('')}</div>`,
+  bottom: `<div class="pad" role="group" aria-label="Enter a number">${[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => `<button data-digit="${n}">${n}</button>`).join('')}<button data-digit="0" aria-label="Erase">⌫</button></div>`,
+  help: `<p>Fill every row, column and 3×3 box with the numbers 1 to 9, each exactly once.</p>
+    <ul><li>Click a tile, then type 1–9 or use the number bar at the bottom. Arrow keys move, Backspace erases.</li>
+    <li>Wrong numbers turn red and count as a mistake.</li><li>Finish a row, column or box for a celebration. Pick the difficulty in Settings.</li></ul>`,
+  rules: {
+    apply, reset, turn: () => 0, ai: () => null,
+    result: () => (done ? { text: `Solved in ${fmt(done)} with ${mistakes} mistake${mistakes === 1 ? '' : 's'}!` } : null),
+    describe: () => `${level} · ${board.filter((v, i) => !puz[i] && v === sol[i]).length}/${puz.filter((v) => !v).length} filled · ${mistakes} mistake${mistakes === 1 ? '' : 's'} · ${fmt((performance.now() - started) / 1000)}`,
+  },
+});
+setInterval(() => match.status(), 1000);
+
+const put = (d) => { if (!puz[selected]) { match.submit({ cell: selected, digit: d }); match.status(); } };
+for (const b of document.querySelectorAll('[data-digit]')) b.onclick = () => put(+b.dataset.digit);
+for (const b of document.querySelectorAll('[data-level]')) b.onclick = () => {
+  level = b.dataset.level;
+  for (const x of document.querySelectorAll('[data-level]')) x.setAttribute('aria-pressed', x === b);
+  match.newGame();
+  document.getElementById('menu').close();
+};
+addEventListener('keydown', (e) => {
+  if (e.target.tagName === 'INPUT') return;
+  const d = /^(Digit|Numpad)([0-9])$/.exec(e.code);
+  if (d) return put(+d[2]);
+  if (e.key === 'Backspace' || e.key === 'Delete') return put(0);
+  const mv = { ArrowUp: -9, ArrowDown: 9, ArrowLeft: -1, ArrowRight: 1 }[e.key];
+  if (mv && !(mv === -1 && colOf(selected) === 0) && !(mv === 1 && colOf(selected) === 8) && selected + mv >= 0 && selected + mv < 81) { e.preventDefault(); selected += mv; paint(); }
+});
+S.onClick((e) => { const h = S.pick(e, tiles); if (h) { selected = h.object.userData.i; paint(); } });
+S.onHover((e) => (S.canvas.style.cursor = S.pick(e, tiles) ? 'pointer' : ''));
+</script>
+</body>
+</html>

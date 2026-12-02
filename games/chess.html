@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Chess</title>
+<link rel="stylesheet" href="common.css">
+<script type="importmap">
+{ "imports": { "three": "https://unpkg.com/three@0.170.0/build/three.module.js", "three/addons/": "https://unpkg.com/three@0.170.0/examples/jsm/" } }
+</script>
+</head>
+<body>
+<p class="credit">Chess set: "A Beautiful Game" by MaterialX Project / ASWF, glTF by Ed Mackey, <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a></p>
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
+import { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js';
+import { Chess } from 'https://unpkg.com/chess.js@1.4.0/dist/esm/chess.js';
+import { createScene, createMatch, ease } from './common.js';
+
+const SCALE = 16, SQ = 0.0625; // the model is in metres; scaled up so one square is one unit
+const S = createScene({ camera: [0, 9, -10], target: [0, 0, 0], minDistance: 6, maxDistance: 24 });
+const NAMES = ['White', 'Black'];
+const game = new Chess();
+
+// ---------- rules ----------
+function legal(mv) {
+  return game.moves({ verbose: true }).find((m) => m.from === mv?.from && m.to === mv?.to && (!m.promotion || m.promotion === (mv.promotion || 'q')));
+}
+function apply(mv) {
+  const m = legal(mv);
+  if (!m) return false;
+  game.move({ from: m.from, to: m.to, promotion: m.promotion });
+  moved(m);
+  select(null);
+  return true;
+}
+function result() {
+  if (game.isCheckmate()) return { text: `Checkmate, ${NAMES[game.turn() === 'w' ? 1 : 0]} wins!`, winners: [game.turn() === 'w' ? 1 : 0] };
+  if (game.isStalemate()) return { text: 'Stalemate, draw', winners: [] };
+  if (game.isInsufficientMaterial()) return { text: 'Draw, not enough pieces to mate', winners: [] };
+  if (game.isThreefoldRepetition()) return { text: 'Draw by repetition', winners: [] };
+  if (game.isDraw()) return { text: 'Draw (50-move rule)', winners: [] };
+  return null;
+}
+const worker = new Worker(new URL('./chess-worker.js', import.meta.url), { type: 'module' });
+const ai = () => new Promise((resolve) => { worker.onmessage = (e) => resolve(e.data); worker.postMessage(game.fen()); });
+
+// ---------- 3D: the board and piece models from the glTF ----------
+const root = new THREE.Group();
+root.scale.setScalar(SCALE);
+S.scene.add(root);
+const local = (sq) => new THREE.Vector3((3.5 - (sq.charCodeAt(0) - 97)) * SQ, 0, (+sq[1] - 4.5) * SQ); // white sits at -z
+const MODEL = { k: 'King', q: 'Queen', r: 'Castle', n: 'Knight', b: 'Bishop', p: 'Pawn_Body' };
+const templates = {}, meshes = {}; // meshes: square -> piece object
+let boardTop = 0;
+
+function makePiece(color, type) {
+  const p = templates[color + type].clone();
+  p.userData = { key: color + type };
+  p.traverse((o) => (o.castShadow = true));
+  root.add(p);
+  return p;
+}
+function place(p, sq, animate) {
+  const to = local(sq).setY(p.userData.baseY ?? (p.userData.baseY = p.position.y));
+  if (!animate) { p.position.copy(to); return; }
+  const from = p.position.clone(), lift = from.distanceTo(to) > SQ * 1.5 ? 0.02 : 0.008;
+  S.tween(p, 0.45, (t) => {
+    p.position.lerpVectors(from, to, ease.inOut(t));
+    p.position.y = to.y + Math.sin(Math.PI * t) * lift; // a small hop, like lifting the piece
+  });
+}
+function removePiece(p) {
+  S.tween(p, 0.3, (t) => p.scale.setScalar(1 - ease.out(t)), () => root.remove(p));
+}
+
+// Make the 3D pieces match the game: move what moved, then add/remove anything that differs (captures, promotion, new game).
+function sync(animate) {
+  if (!templates.wk) return; // model still loading; the loader calls sync when it is ready
+  const want = {};
+  for (const row of game.board()) for (const c of row) if (c) want[c.square] = c.color + c.type;
+  for (const [sq, p] of Object.entries(meshes)) if (want[sq] !== p.userData.key) { removePiece(p); delete meshes[sq]; }
+  for (const [sq, key] of Object.entries(want)) if (!meshes[sq]) { meshes[sq] = makePiece(key[0], key[1]); place(meshes[sq], sq, false); }
+}
+function moved(m) {
+  const slide = (from, to) => { const p = meshes[from]; if (!p) return; if (meshes[to]) removePiece(meshes[to]); delete meshes[from]; meshes[to] = p; place(p, to, true); };
+  slide(m.from, m.to);
+  if (m.flags.includes('k')) slide('h' + m.from[1], 'f' + m.from[1]); // castling moves the rook too
+  if (m.flags.includes('q')) slide('a' + m.from[1], 'd' + m.from[1]);
+  if (m.flags.includes('e')) { const sq = m.to[0] + m.from[1]; meshes[sq] && removePiece(meshes[sq]); delete meshes[sq]; }
+  if (m.promotion) setTimeout(() => sync(), 450); // swap the pawn for the new piece once it lands
+  else sync();
+}
+
+// ---------- selecting and moving ----------
+const markGeo = new THREE.CylinderGeometry(0.16, 0.16, 0.02, 24), ringGeo = new THREE.TorusGeometry(0.42, 0.035, 8, 40);
+const markMat = new THREE.MeshBasicMaterial({ color: 0x6fd36f, transparent: true, opacity: 0.8 });
+const marks = new THREE.Group();
+S.scene.add(marks);
+let selected = null;
+function select(sq) {
+  selected = sq;
+  marks.clear();
+  if (!sq) return;
+  const ring = new THREE.Mesh(ringGeo, markMat);
+  ring.rotation.x = Math.PI / 2;
+  ring.position.copy(local(sq).multiplyScalar(SCALE)).setY(boardTop + 0.02);
+  marks.add(ring);
+  for (const m of game.moves({ square: sq, verbose: true })) {
+    const dot = new THREE.Mesh(m.captured ? ringGeo : markGeo, markMat);
+    if (m.captured) dot.rotation.x = Math.PI / 2;
+    dot.position.copy(local(m.to).multiplyScalar(SCALE)).setY(boardTop + 0.02);
+    marks.add(dot);
+  }
+}
+const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), hit = new THREE.Vector3();
+function squareAt(e) {
+  const h = S.pick(e, Object.values(meshes));
+  if (h) { let o = h.object; while (o && !o.userData.key) o = o.parent; const sq = Object.keys(meshes).find((s) => meshes[s] === o); if (sq) return sq; }
+  const ray = new THREE.Raycaster();
+  ray.setFromCamera(new THREE.Vector2((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1), S.camera);
+  if (!ray.ray.intersectPlane(plane, hit)) return null;
+  const f = Math.round(3.5 - hit.x), r = Math.round(hit.z + 3.5);
+  return f >= 0 && f < 8 && r >= 0 && r < 8 ? 'abcdefgh'[f] + (r + 1) : null;
+}
+
+const match = createMatch({
+  game: 'chess', title: 'Chess', names: NAMES,
+  help: `<p>Standard chess rules, including castling, en passant and checkmate.</p>
+    <ul><li>Click one of your pieces: its legal moves light up green. Click a lit square to move.</li>
+    <li>Pawns that reach the far side become queens.</li><li>Drag the background to look around, scroll to zoom.</li></ul>`,
+  rules: {
+    apply, result, ai, turn: () => (game.turn() === 'w' ? 0 : 1),
+    reset: () => { game.reset(); select(null); sync(); },
+    note: () => (game.inCheck() ? ' · check!' : ''),
+  },
+  onSeat: (seat) => { // look from your own side of the board
+    const z = seat === 1 ? 10 : -10;
+    S.tween('cam', 1, (t) => S.camera.position.lerp(new THREE.Vector3(0, 9, z), ease.inOut(t)));
+  },
+});
+
+S.onClick((e) => {
+  if (!match.canPlay()) return;
+  const sq = squareAt(e);
+  if (!sq) return select(null);
+  if (selected && game.moves({ square: selected, verbose: true }).some((m) => m.to === sq)) return match.submit({ from: selected, to: sq, promotion: 'q' }); // shortcut: pawns always promote to a queen
+  const piece = game.get(sq);
+  select(piece && piece.color === game.turn() ? sq : null);
+});
+S.onHover((e) => {
+  const sq = match.canPlay() ? squareAt(e) : null, p = sq && game.get(sq);
+  S.canvas.style.cursor = p && p.color === game.turn() ? 'pointer' : '';
+});
+
+// ---------- load the model ----------
+document.getElementById('status').textContent = 'Loading the chess set…';
+const loader = new GLTFLoader()
+  .setDRACOLoader(new DRACOLoader().setDecoderPath('https://unpkg.com/three@0.170.0/examples/jsm/libs/draco/gltf/'))
+  .setKTX2Loader(new KTX2Loader().setTranscoderPath('https://unpkg.com/three@0.170.0/examples/jsm/libs/basis/').detectSupport(S.renderer));
+loader.load('../assets/chess.glb', (gltf) => {
+  const model = gltf.scene;
+  for (const c of 'wb') for (const [t, name] of Object.entries(MODEL)) {
+    const node = model.getObjectByName(`${name}_${c.toUpperCase()}${'kq'.includes(t) ? '' : '1'}`);
+    node.removeFromParent();
+    templates[c + t] = node;
+  }
+  for (const n of [...model.children]) if (/^(King|Queen|Castle|Knight|Bishop|Pawn)/.test(n.name)) n.removeFromParent(); // the rest of the set
+  model.traverse((o) => { if (o.isMesh) o.receiveShadow = true; });
+  root.add(model);
+  root.updateMatrixWorld(true);
+  boardTop = new THREE.Box3().setFromObject(model).max.y;
+  plane.constant = -boardTop;
+  sync();
+  match.status();
+}, undefined, (err) => { document.getElementById('status').textContent = 'Could not load the chess set: ' + err.message; });
+</script>
+</body>
+</html>
