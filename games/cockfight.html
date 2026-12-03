@@ -202,7 +202,7 @@ function fightScript() {
 }
 // the pit's shared frame: the two birds stand on a line through (cx, cz) at angle th, d apart, facing each other
 const ring = { cx: 0, cz: 0, th: 0, d: 4.8 };
-const pose = [0, 1].map(() => ({ fwd: 0, y: 0, pitch: 0, roll: 0 })); // per bird: lunge forward, height, nose up/down, wobble
+const pose = [0, 1].map(() => ({ fwd: 0, y: 0, pitch: 0, roll: 0, open: 0, lift: 0 })); // per bird: lunge forward, height, nose up/down, wobble, wings spread and raised
 let fxDone = new Set();
 const once = (key, fn) => { if (!fxDone.has(key)) { fxDone.add(key); fn(); } };
 const lerp = (a, b, k) => a + (b - a) * k;
@@ -218,31 +218,37 @@ function where(k) { // a bird's spot in the pit
 function stepFight(now, dt) {
   const t = (now - fightStart) / 1000, i = script.findIndex((g) => t < g.at + g.dur), g = script[i];
   const P = pose, ease2 = (k) => Math.min(1, dt * k);
-  for (const p of P) { p.fwd = lerp(p.fwd, 0, ease2(6)); p.pitch = lerp(p.pitch, -0.12, ease2(5)); p.roll = lerp(p.roll, 0, ease2(4)); p.y = 0; } // settle back unless a move says otherwise
+  for (const p of P) { p.fwd = lerp(p.fwd, 0, ease2(6)); p.pitch = lerp(p.pitch, -0.12, ease2(5)); p.roll = lerp(p.roll, 0, ease2(4)); p.open = lerp(p.open, 0.12, ease2(4)); p.lift = lerp(p.lift, 0, ease2(4)); p.y = 0; } // settle back unless a move says otherwise
+  const beat = (k, speed, amp = 0.6, base = 0.3) => base + Math.sin(t * speed + k * 1.3) * amp; // wingbeats
   ring.cx = lerp(ring.cx, 0, ease2(0.3)); ring.cz = lerp(ring.cz, 0, ease2(0.3)); // drift back toward the middle of the pit
   if (!g) { // it's over: the loser is down, the winner crows
-    P[1 - winner].fwd = -0.8; ring.d = 1.7; // knocked clear; its own Dying animation lays it on its side
+    P[1 - winner].fwd = -0.8; ring.d = 1.9; // knocked clear; its own Dying animation lays it on its side
+    Object.assign(P[winner], { open: 0.85, lift: beat(0, 11, 0.55, 0.45) }); Object.assign(P[1 - winner], { open: 0.55, lift: -0.35 }); // the winner beats its wings as it crows; the loser's hang limp
     fighters.forEach((f, k) => act(f, k === winner ? 'Screaming' : 'Dying', { loop: k === winner, fade: 0.15 }));
     return;
   }
   const u = (t - g.at) / g.dur, A = g.by, D = 1 - (g.by ?? 0), key = i + ':';
   g.d0 ??= ring.d; // how far apart they were when this exchange began, so spacing follows the clock, not the frame rate
   const mid = () => where(0).add(where(1)).multiplyScalar(0.5);
+  const swing = (rate) => { // circle, but turn back before they line up nose-to-tail toward the camera and look merged
+    ring.th += g.spin * dt * rate;
+    if (Math.abs(ring.th) > 0.7) { ring.th = Math.sign(ring.th) * 0.7; g.spin = -Math.sign(ring.th) * Math.abs(g.spin); }
+  };
   switch (g.type) {
     case 'stare': // walk in, crouch, sway: sizing each other up
       ring.d = lerp(g.d0, 1.7, ease.inOut(Math.min(1, u / 0.6))); ring.th += Math.sin(t * 3) * dt * 0.25;
       fighters.forEach((f) => act(f, u < 0.45 ? 'Walking' : 'Pecking.001', { speed: u < 0.45 ? 1.6 : 0.7 }));
-      P.forEach((p) => (p.pitch = -0.3));
+      P.forEach((p, k) => Object.assign(p, { pitch: -0.3, open: 0.35, lift: 0.15 + Math.sin(t * 2 + k) * 0.08 })); // hackles up, wings held out a little
       break;
     case 'circle': // circling, never taking their eyes off each other
-      ring.th += g.spin * dt * 1.7; ring.d = lerp(g.d0, 1.5, ease.inOut(Math.min(1, u * 3))) + Math.sin(u * Math.PI * 2) * 0.25;
+      swing(1.7); ring.d = lerp(g.d0, 1.5, ease.inOut(Math.min(1, u * 3))) + Math.sin(u * Math.PI * 2) * 0.25;
       fighters.forEach((f) => act(f, 'Walking', { speed: 1.4 }));
-      P.forEach((p) => (p.pitch = -0.25));
+      P.forEach((p, k) => Object.assign(p, { pitch: -0.25, open: 0.25, lift: 0.1 + Math.sin(t * 3 + k) * 0.06 }));
       break;
     case 'clash': { // both leap feet-first, collide in the air, bounce apart
       const j = arc(u);
-      ring.d = u < 0.5 ? lerp(1.6, 0.45, ease.inOut(u * 2)) : lerp(0.45, 1.7, ease.out((u - 0.5) * 2));
-      P.forEach((p) => { p.y = j * 1.05; p.pitch = 0.75 * j; });
+      ring.d = u < 0.5 ? lerp(1.8, 0.95, ease.inOut(u * 2)) : lerp(0.95, 1.9, ease.out((u - 0.5) * 2));
+      P.forEach((p, k) => Object.assign(p, { y: j * 1.05, pitch: 0.75 * j, open: 0.3 + 0.7 * j, lift: beat(k, 26, 0.7, 0.35) }));
       fighters.forEach((f) => act(f, 'Screaming', { speed: 1.6 }));
       if (u > 0.48) once(key + 'hit', () => hit(mid(), true));
       if (u > 0.93) once(key + 'land', () => { dust(where(0)); dust(where(1)); });
@@ -251,37 +257,38 @@ function stepFight(now, dt) {
     case 'kick': { // one flies at the other, spurs first; the other ducks and is knocked back
       const j = arc(u / 0.75);
       P[A].y = j * 1.15; P[A].pitch = 0.85 * j; P[A].fwd = Math.sin(Math.PI * Math.min(1, u / 0.75)) * 0.75;
+      Object.assign(P[A], { open: 0.3 + 0.7 * j, lift: beat(A, 24, 0.7, 0.35) });
       act(fighters[A], 'Screaming', { speed: 1.5 }); act(fighters[D], u < 0.4 ? 'Pecking.001' : 'Walking', { speed: 2 });
-      if (u < 0.4) P[D].pitch = -0.45; // ducking
-      else { const k = ease.out(Math.min(1, (u - 0.4) / 0.4)); P[D].fwd = -0.7 * k; P[D].roll = Math.sin((u - 0.4) * 18) * 0.25 * (1 - u); P[D].pitch = 0.2; }
+      if (u < 0.4) Object.assign(P[D], { pitch: -0.45, open: 0.2 }); // ducking
+      else { const k = ease.out(Math.min(1, (u - 0.4) / 0.4)); P[D].fwd = -0.7 * k; P[D].roll = Math.sin((u - 0.4) * 18) * 0.25 * (1 - u); P[D].pitch = 0.2; Object.assign(P[D], { open: 0.75, lift: beat(D, 20, 0.6, 0.1) }); } // flapping to keep its feet
       if (u > 0.4) once(key + 'hit', () => hit(where(D), true));
       if (u > 0.78) once(key + 'land', () => dust(where(A)));
       break;
     }
     case 'flurry': { // toe to toe, jabbing at each other's heads; the one taking more is pushed back
-      ring.d = lerp(g.d0, 0.85, ease.inOut(Math.min(1, u * 4)));
+      ring.d = lerp(g.d0, 1.6, ease.inOut(Math.min(1, u * 4))); // jabs reach across this gap
       fighters.forEach((f) => act(f, 'Pecking.001', { speed: 2.6 }));
-      [A, D].forEach((k, n) => { P[k].fwd = Math.max(0, Math.sin(u * Math.PI * 7 + n * 1.6)) * (k === A ? 0.32 : 0.18); P[k].pitch = -0.35; });
+      [A, D].forEach((k, n) => { P[k].fwd = Math.max(0, Math.sin(u * Math.PI * 7 + n * 1.6)) * (k === A ? 0.32 : 0.18); P[k].pitch = -0.35; P[k].open = 0.5; P[k].lift = beat(k, 16, 0.35, 0.25); });
       const away = where(D).sub(where(A)).normalize();
       ring.cx += away.x * dt * 0.35; ring.cz += away.z * dt * 0.35;
       for (const m of [0.25, 0.55, 0.85]) if (u > m) once(key + m, () => hit(where(D), false));
       break;
     }
     case 'chase': { // a charge: one rushes in, the other backs off around the pit, then a leaping strike
-      ring.th += g.spin * dt * 2.6; ring.d = u < 0.7 ? lerp(g.d0, 1.0, ease.inOut(Math.min(1, u * 3))) : lerp(1.0, 0.7, (u - 0.7) / 0.3);
+      swing(2.6); ring.d = u < 0.7 ? lerp(g.d0, 1.5, ease.inOut(Math.min(1, u * 3))) : lerp(1.5, 1.2, (u - 0.7) / 0.3);
       fighters.forEach((f) => act(f, 'Walking', { speed: 2.8 }));
-      P[A].pitch = -0.35; P[D].pitch = -0.1;
-      if (u > 0.7) { const j = arc((u - 0.7) / 0.3); P[A].y = j * 0.6; P[A].pitch = 0.6 * j; P[A].fwd = j * 0.4; }
+      P[A].pitch = -0.35; P[D].pitch = -0.1; Object.assign(P[D], { open: 0.6, lift: beat(D, 18, 0.5, 0.2) }); P[A].open = 0.3;
+      if (u > 0.7) { const j = arc((u - 0.7) / 0.3); P[A].y = j * 0.6; P[A].pitch = 0.6 * j; P[A].fwd = j * 0.4; Object.assign(P[A], { open: 0.4 + 0.6 * j, lift: beat(A, 24, 0.7, 0.35) }); }
       if (u > 0.82) once(key + 'hit', () => hit(where(D), false));
       break;
     }
     case 'finish': { // the deciding blow: a big flying kick, and the loser goes down
       ring.d = lerp(g.d0, 1.7, ease.inOut(Math.min(1, u / 0.3)));
-      if (u < 0.3) { P.forEach((p) => (p.pitch = -0.35)); fighters.forEach((f) => act(f, 'Pecking.001', { speed: 1 })); break; }
+      if (u < 0.3) { P.forEach((p) => Object.assign(p, { open: 0.4, lift: 0.2 })); P.forEach((p) => (p.pitch = -0.35)); fighters.forEach((f) => act(f, 'Pecking.001', { speed: 1 })); break; }
       const v = (u - 0.3) / 0.7, j = arc(v / 0.6);
       P[A].y = j * 1.4; P[A].pitch = 0.9 * j; P[A].fwd = Math.sin(Math.PI * Math.min(1, v / 0.6)) * 0.9;
-      act(fighters[A], 'Screaming', { speed: 1.4 });
-      if (v > 0.3) { act(fighters[D], 'Dying', { loop: false, fade: 0.1 }); const k = ease.out(Math.min(1, (v - 0.3) / 0.5)); P[D].fwd = -0.8 * k; }
+      act(fighters[A], 'Screaming', { speed: 1.4 }); Object.assign(P[A], { open: 0.35 + 0.65 * j, lift: beat(A, 24, 0.75, 0.35) });
+      if (v > 0.3) { Object.assign(P[D], { open: 0.6, lift: -0.3 }); act(fighters[D], 'Dying', { loop: false, fade: 0.1 }); const k = ease.out(Math.min(1, (v - 0.3) / 0.5)); P[D].fwd = -0.8 * k; }
       if (v > 0.3) once(key + 'hit', () => hit(where(D), true));
       if (v > 0.62) once(key + 'land', () => { dust(where(A)); dust(where(D)); });
       break;
@@ -293,13 +300,17 @@ S.onFrame((dt) => {
   if (phase === 'fight' || phase === 'done') stepFight(now, dt);
   else { // in their corners: idling and pecking at the sand while you bet
     Object.assign(ring, { cx: 0, cz: 0, th: 0, d: 4.8 });
-    pose.forEach((p) => Object.assign(p, { fwd: 0, y: 0, pitch: 0, roll: 0 }));
+    pose.forEach((p) => Object.assign(p, { fwd: 0, y: 0, pitch: 0, roll: 0, open: 0, lift: 0 }));
     fxDone = new Set();
     if (phase === 'bet') fighters.forEach((f, k) => act(f, Math.sin(now / 2600 + k * 2) > 0.4 ? 'Pecking.001' : 'Idle1'));
   }
+  // never closer than a body length (a little closer when one is in the air), so they meet instead of merging
+  const gap = ring.d - pose[0].fwd - pose[1].fwd, min = Math.max(pose[0].y, pose[1].y) > 0.35 ? 0.95 : 1.15;
+  if (gap < min) ring.d += min - gap;
   fighters.forEach((f, k) => {
     if (!f.bird) return;
     f.bird.update(dt);
+    f.bird.setWings(pose[k].open, pose[k].lift);
     const { group } = f.bird, p = pose[k], at = where(k), other = where(1 - k), dir = other.clone().sub(at).setY(0).normalize();
     group.rotation.order = 'YZX'; // turn to face, then tip nose up/down, then wobble
     group.rotation.set(p.roll * (k ? -1 : 1), Math.atan2(-dir.z, dir.x), p.pitch);

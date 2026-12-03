@@ -16,7 +16,7 @@ export const PLUMES = [
 let source = null;
 const url = new URL('../assets/rooster/rooster.glb', import.meta.url).href;
 
-// Resolves to { group, play(name, { loop, fade }), update(dt) }. group stands on y = 0, faces +x and is `height` tall.
+// Resolves to { group, play(name, { loop, fade }), update(dt), setWings(open, lift) }. group stands on y = 0, faces +x and is `height` tall.
 export async function makeRooster(plume = PLUMES[0], height = 1.5) {
   source ??= new GLTFLoader().loadAsync(url);
   const gltf = await source;
@@ -38,6 +38,43 @@ export async function makeRooster(plume = PLUMES[0], height = 1.5) {
   const group = new THREE.Group();
   group.add(turn);
 
+  // The rig has no wing bones (the folded wings are painted on), so a pair of feathered wings rides on the spine.
+  // Folded, they shrink away inside the body; open, they swing out sideways and flap. Sizes are in units of the bird's height.
+  const h = height / 1.5, wingMats = [0x7a2e16, 0x5a2412, 0x1c1712].map((c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.75, side: THREE.DoubleSide }));
+  const feather = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2).translate(-0.5, 0, 0); // a flat blade pointing -x from its root
+  const wings = [1, -1].map((side) => {
+    const yaw = new THREE.Group(), flap = new THREE.Group();
+    yaw.position.set(0.12 * h, 1.02 * h, side * 0.17 * h); // the shoulder
+    yaw.add(flap);
+    const n = 9;
+    for (let i = 0; i < n; i++) { // primaries at the tip (long, dark), secondaries along the trailing edge (shorter, russet)
+      const k = i / (n - 1), along = 0.36 * h * (1 - k), len = (0.5 - 0.22 * k) * h, ang = -side * k * 1.25;
+      const f = new THREE.Mesh(feather, wingMats[k < 0.45 ? 2 : 1]);
+      f.scale.set(len, 1, (0.085 - 0.02 * k) * h);
+      f.position.set(-along, -0.004 * i, 0); f.rotation.y = ang;
+      flap.add(f);
+    }
+    const covert = new THREE.Mesh(new THREE.SphereGeometry(1, 14, 10), wingMats[0]); // the shoulder coverts over the feather roots
+    covert.scale.set(0.24 * h, 0.035 * h, 0.12 * h); covert.position.set(-0.2 * h, 0.012, -side * 0.06 * h);
+    flap.add(covert);
+    flap.traverse((o) => { if (o.isMesh) o.castShadow = true; });
+    return { side, yaw, flap, holder: new THREE.Group() };
+  });
+  group.updateMatrixWorld(true);
+  const spine = model.getObjectByName('Backbone001') ?? model.getObjectByName('Backbone');
+  for (const w of wings) { w.holder.add(w.yaw); turnless(w.holder); (spine ?? group).attach(w.holder); } // the holder keeps the bird's frame, so yaw and flap stay simple
+  function turnless(o) { group.add(o); o.updateMatrixWorld(true); }
+  const setWings = (open, lift = 0) => {
+    for (const w of wings) {
+      const o = Math.max(0, Math.min(1, open));
+      w.yaw.visible = o > 0.03;
+      w.yaw.scale.setScalar(0.1 + 0.9 * o);
+      w.yaw.rotation.y = w.side * o * 1.35; // swing the span out from along the back to straight out
+      w.flap.rotation.z = -lift * o; // tip up (+) or down (-)
+    }
+  };
+  setWings(0);
+
   const mixer = new THREE.AnimationMixer(model), actions = {};
   for (const clip of gltf.animations) actions[clip.name] = mixer.clipAction(clip);
   let current = null;
@@ -50,5 +87,5 @@ export async function makeRooster(plume = PLUMES[0], height = 1.5) {
     current = a;
   };
   play('Idle1');
-  return { group, play, update: (dt) => mixer.update(dt) };
+  return { group, play, update: (dt) => mixer.update(dt), setWings };
 }
