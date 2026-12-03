@@ -1,0 +1,9 @@
+.git
+.wrangler
+node_modules
+worker.js
+rooms.js
+server.js
+server.check.js
+wrangler.jsonc
+.assetsignore
