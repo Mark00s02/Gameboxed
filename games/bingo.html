@@ -171,6 +171,12 @@ function apply(mv, s = 0) {
     spent[s] = (spent[s] || 0) + pw.cost;
     return true;
   }
+  if (mv?.nowin) { // every ball is out and nobody shouted: the round ends without a winner
+    if (phase !== 'play' || called < 75) return false;
+    phase = 'over'; winAt = 0; log = 'All 75 balls called: no Bingo this round';
+    callerPlay('Idle'); say('No Bingo!', 'All 75 balls are out'); speak('All the balls are out. No Bingo this round!');
+    return true;
+  }
   if (mv?.end) { // the host ends the night: everyone sees the final tally
     if (s !== 0 || phase === 'play' || phase === 'final') return false;
     phase = 'final'; ended = true; log = 'Game over: final results';
@@ -204,6 +210,7 @@ function reset() {
 function seats() { return match?.mode() === 'ai' ? 1 + BOTS : Math.max(1, match?.present().length || 1); }
 function result() {
   if (phase !== 'over') return null;
+  if (!winners.length) return { text: log, winners: [] };
   return { text: `Bingo! ${winners.map((w) => `${nameOf(w)} ${w === mySeat() ? 'win' : 'wins'} with ${isLine(winBy[w]) ? `a ${winBy[w].toLowerCase()}` : winBy[w]} (+${POINTS[winBy[w]]} points)`).join(' & ')}`, winners };
 }
 
@@ -701,7 +708,7 @@ match = createMatch({
     <li>Bigger patterns score more. A straight line is quickest but worth the least, so holding out for a bigger one is a gamble! Points: ${POINT_LIST}.</li></ul>
     <div class="patterns">${Object.entries(SHAPES).map(([n, rows]) => `<figure><div>${rows.join('').split('').map((x, i) => `<i class="${x === 'X' && i !== 12 ? 'on' : i === 12 ? 'free' : ''}"></i>`).join('')}</div><figcaption>${n} · ${POINTS[n]}</figcaption></figure>`).join('')}</div><ul>
     <li><b>Online</b> works as a lobby: Player 1 creates a room and everyone else joins with the code (up to 60 players). When everyone is in, Player 1 presses <b>Start</b>. Late arrivals still get a card. Points add up over the rounds played in the room.</li>
-    <li>If two players shout Bingo on the same ball, they both score.</li>
+    <li>If two players shout Bingo on the same ball, they both score. If all 75 balls are called and nobody shouts, the round ends with no winner.</li>
     <li><b>Powers</b>: your points are also money. In later rounds spend them on ${Object.values(POWERS).map((p) => `<b>${p.name}</b> (${p.cost}: ${p.tip.toLowerCase()})`).join(', ')}. What you spend comes off your score!</li>
     <li>After a Bingo the next round starts by itself in 15 seconds with the same cards and rule. The host can start it straight away, go back to change the cards or rule, or end the game.</li>
     <li>Between rounds the host can press <b>End game</b>: everyone sees the final tally, ranked by points, with the most Bingos and the biggest pattern.</li>
@@ -771,7 +778,7 @@ function startGame() {
 // when a Bingo is confirmed, everyone sees the winning card: called numbers in pink, the winning pattern in green
 let shownWin = '';
 function showWinningCards() {
-  const key = phase === 'over' ? `${winAt}:${winners.join(',')}` : '';
+  const key = phase === 'over' && winners.length ? `${winAt}:${winners.join(',')}` : '';
   if (key === shownWin) return;
   shownWin = key;
   const box = $('winCards');
@@ -846,6 +853,7 @@ setInterval(() => {
     const s = mySeat(), wait = speed * 1000 * (s === 0 ? 1 : 2.5) + (s || 0) * 300;
     if (performance.now() - lastCall > wait && (s === 0 || online)) { lastCall = performance.now(); match.submit({ call: called + 1 }); botsListen(); }
   }
+  if (phase === 'play' && called >= 75 && match.canPlay() && performance.now() - lastCall > Math.max(10000, speed * 2000)) { lastCall = performance.now(); match.submit({ nowin: true }); } // time to shout on the last ball first
   refresh();
 }, 250);
 window.bingo = { S, wave, rail,  check: (card, nums) => fullLine(card, new Set(nums))?.name ?? null, state: () => ({ phase, called, winners, winBy, totals, spent, bingos, bestWin, autoOn, nCards, rule, seats: seats(), seat: mySeat(), cards: myCards(), order: order.slice(0, called) }), match, daub, rules, start: startGame }; // for testing in the console

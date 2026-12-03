@@ -20,13 +20,13 @@
   iframe.game.on { opacity: 1; pointer-events: auto; }
   body.playing .ui, body.playing .mode, body.playing .credit { opacity: 0; pointer-events: none; }
   .ui, .mode, .credit { transition: opacity .4s; }
-  .ui { position: fixed; left: 50%; bottom: 18px; translate: -50% 0; display: flex; align-items: center; gap: 12px; }
+  .ui { position: fixed; left: 50%; bottom: 30px; translate: -50% 0; display: flex; align-items: center; gap: 12px; }
   .ui button { width: 46px; height: 46px; border-radius: 50%; border: 0; cursor: pointer; font-size: 20px; color: #5a3a22; background: rgba(255, 250, 240, .92); box-shadow: 0 4px 14px rgba(0, 0, 0, .3); }
   .ui button:disabled { opacity: .35; cursor: default; }
   .ui button:focus-visible { outline: 3px solid #f08a3c; }
   .ui span { font-size: 13px; font-weight: 800; color: #fff; text-shadow: 0 1px 4px rgba(0, 0, 0, .6); text-align: center; }
   #tip { position: fixed; pointer-events: none; padding: 6px 10px; border-radius: 8px; background: #fbf5e8; color: #5a3a22; font: 800 13px Nunito, sans-serif; box-shadow: 0 4px 12px rgba(0, 0, 0, .25); translate: -50% -140%; opacity: 0; transition: opacity .15s; }
-  .credit { position: fixed; right: 10px; top: 6px; font-size: 11px; color: rgba(255, 255, 255, .85); text-shadow: 0 1px 3px rgba(0, 0, 0, .7); }
+  .credit { position: fixed; left: 50%; bottom: 8px; translate: -50% 0; width: max-content; max-width: 94vw; text-align: center; font-size: 11px; color: rgba(255, 255, 255, .85); text-shadow: 0 1px 3px rgba(0, 0, 0, .7); }
   .credit a { color: inherit; }
   .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .sr:focus-within { position: fixed; top: 10px; left: 10px; width: auto; height: auto; clip-path: none; background: #fbf5e8; padding: 10px 16px; border-radius: 10px; z-index: 9; }
