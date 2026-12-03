@@ -33,6 +33,7 @@
   .mode { position: fixed; left: 14px; top: 12px; display: flex; align-items: center; gap: 8px; border: 0; cursor: pointer; padding: 8px 14px 8px 10px; border-radius: 99px;
     font: 800 14px Nunito, sans-serif; color: #5a3a22; background: rgba(255, 250, 240, .92); box-shadow: 0 4px 14px rgba(0, 0, 0, .3); }
   .mode svg { width: 22px; height: 22px; }
+  #shelf { left: auto; right: 14px; top: 30px; }
   .mode:focus-visible { outline: 3px solid #f08a3c; }
   #loading { position: fixed; inset: 0; display: grid; place-items: center; color: #fff; font: 800 18px Nunito, sans-serif; text-shadow: 0 1px 4px rgba(0, 0, 0, .6); pointer-events: none; }
   @media (max-width: 640px) { .ui span { display: none; } }
@@ -48,6 +49,7 @@
 </div>
 <div id="tip"></div>
 <button class="mode" id="mode" aria-pressed="false"></button>
+<button class="mode" id="shelf"></button>
 <div class="credit">Icons: <a href="https://game-icons.net">game-icons.net</a> (CC BY 3.0) · Models: Quaternius Stylized Nature MegaKit &amp; Ultimate Animated Character Pack (CC0), Kenney (CC0), Khronos chess set (CC BY 4.0)</div>
 <script type="module">
 import * as THREE from 'three';
@@ -61,10 +63,13 @@ import { SVGLoader } from 'three/addons/loaders/SVGLoader.js';
 import { createWorld } from './book/world.js';
 import { createScene, loadModel, fitModel, makeDie, textTexture, ease } from './games/common.js';
 import { ICONS } from './assets/icons/icons.js';
+import { makeRooster, PLUMES } from './games/rooster.js';
 
-const PAGES = [
+// two notebooks on the rock: board games, and the adult games (betting with play points) in their own book (?book=adult)
+const BOOK = new URLSearchParams(location.search).get('book') === 'adult' ? 'adult' : 'board';
+const BOARD_PAGES = [
   { tab: 'Contents', icon: 'open-book', kicker: 'Welcome', title: 'Game Night', go: 1, play: 'Start flipping',
-    sub: 'Thirteen pages, twelve games. Flip through the notebook, or jump straight to a game with the bookmarks along the top.',
+    sub: 'Twelve pages, eleven games. Flip through the notebook, or jump straight to a game with the bookmarks along the top.',
     note: 'Playing on different PCs? Run "node server.js" in this folder, open the address it prints on each PC, pick a game, choose Online and share the room code.' },
   { tab: "Rubik's Cube", icon: 'cubes', kicker: 'Puzzle', title: "Rubik's Cube", href: 'cube.html', tags: ['Solo', 'Keyboard moves', 'Auto-solve'],
     sub: 'Turn layers by dragging or with W A S D Q E, spin the cube freely, scramble it and watch it solve itself.' },
@@ -88,9 +93,17 @@ const PAGES = [
     sub: 'Match the colour or the number, play skips, reverses and wilds, and be the first to empty your hand.' },
   { tab: 'Word Factory', icon: 'factory', kicker: 'Word hunt', title: 'Word Factory', href: 'games/wordfactory.html', tags: ['2–4 players', 'vs computer', 'Online'],
     sub: 'The press lifts on a grid of letter cubes: find as many words as you can before the timer runs out.' },
-  { tab: 'Bingo', icon: 'pool-triangle', kicker: 'Party', title: 'Bingo', href: 'games/bingo.html', tags: ['Up to 60 players', 'vs computer', 'Online lobby'],
-    sub: 'The host spins the drum and calls the balls. Mark your card and shout BINGO first. Everyone in the room plays at once.' },
 ];
+const ADULT_PAGES = [
+  { tab: 'Contents', icon: 'open-book', kicker: 'For grown-ups', title: 'Adult Games', go: 1, play: 'Start flipping',
+    sub: 'Party games where you play for points and bet on the outcome. Points are play money only: nothing here uses real money.',
+    note: 'Bring everyone in: pick a game, choose Online, and share the room code. Up to 60 players per room.' },
+  { tab: 'Bingo', icon: 'pool-triangle', kicker: 'Party', title: 'Bingo', href: 'games/bingo.html', tags: ['Up to 60 players', 'vs computer', 'Online lobby'],
+    sub: 'The host calls the balls. Mark your card, shout BINGO first, and spend your points on powers like Auto mark and Lucky dab.' },
+  { tab: 'Cockfight', icon: 'rooster', kicker: 'Betting', title: 'Cockfight', href: 'games/cockfight.html', tags: ['Up to 60 players', 'vs computer', 'Online lobby'],
+    sub: 'Two roosters enter the pit. Size them up, bet your points on Red or Blue, and watch the feathers fly.' },
+];
+const PAGES = BOOK === 'adult' ? ADULT_PAGES : BOARD_PAGES;
 const $ = (id) => document.getElementById(id);
 const V3 = THREE.Vector3;
 const REDUCED = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -104,7 +117,7 @@ const world = createWorld(S, { rockTop: BASE, half: [7.4, 3.7] });
 const RES = 1.6; // canvas pixels per design pixel
 const std = (color, extra = {}) => new THREE.MeshStandardMaterial({ color, roughness: 0.45, ...extra });
 
-const coverMat = std(0xa8784a, { roughness: 0.7 });
+const coverMat = std(BOOK === 'adult' ? 0x6e1d22 : 0xa8784a, { roughness: 0.7 }); // the adult book is bound in burgundy
 for (const s of [-1, 1]) {
   const cover = new THREE.Mesh(new RoundedBoxGeometry(W + 0.35, 0.1, H + 0.45, 3, 0.05), coverMat);
   cover.position.set(s * (W / 2 + 0.08), BASE + 0.05, 0);
@@ -305,7 +318,7 @@ const tile = (text, color = 0xf3dfb4, ink = '#4a3018', size = 0.42, sub = '') =>
   return shadows(new THREE.Mesh(new RoundedBoxGeometry(size, size * 0.3, size, 3, 0.04), [side, side, top, side, side, side]));
 };
 let chessSet;
-const BUILD = [
+const BOARD_BUILD = [
   async () => { // the contents page: a standing card listing every game; click a row to jump there
     await fontReady;
     const rows = PAGES.slice(1), w = 3.7, h = 0.62 + rows.length * 0.25;
@@ -437,6 +450,9 @@ const BUILD = [
     ['W', 'O', 'R', 'D'].forEach((l, k) => { const t = tile(l, 0xfbf3e2, '#3a2a1a', 0.32); t.scale.y = 3.2; t.position.set(0.75 + (k % 2) * 0.38, 0.17 + Math.floor(k / 2) * 0.33, 0.85 - (k % 2) * 0.1); t.rotation.y = -0.3; out.push(t); });
     return out;
   },
+];
+const ADULT_BUILD = [
+  BOARD_BUILD[0], // the same contents card, listing this book's pages
   async () => { // a brass ball drum and a few called balls
     const brass = std(0xd4a73c, { metalness: 0.85, roughness: 0.3 }), cage = new THREE.Group();
     for (let k = 0; k < 5; k++) { const r = new THREE.Mesh(new THREE.TorusGeometry(0.42, 0.016, 6, 36), brass); r.rotation.y = (k / 5) * Math.PI; cage.add(r); }
@@ -456,7 +472,15 @@ const BUILD = [
     });
     return out;
   },
+  async () => { // two roosters squaring up in a ring of sand
+    const ring = shadows(new THREE.Mesh(new THREE.CylinderGeometry(1.1, 1.15, 0.08, 40), std(0xd8c08a, { roughness: 1 })));
+    ring.position.y = 0.04;
+    const out = [ring];
+    [[-0.65, 0, PLUMES[0]], [0.65, Math.PI, PLUMES[1]]].forEach(([x, ry, plume]) => { const r = makeRooster(plume); r.group.scale.setScalar(0.75); r.group.position.set(x, 0.08, 0); r.group.rotation.y = ry; out.push(r.group); });
+    return out;
+  },
 ];
+const BUILD = BOOK === 'adult' ? ADULT_BUILD : BOARD_BUILD;
 console.assert(BUILD.length === PAGES.length, 'one pop-up per page');
 const built = [];
 function ensureModel(i) {
@@ -488,7 +512,7 @@ function markTab(i) {
 }
 
 // ---------- turning pages ----------
-let idx = Math.min(PAGES.length - 1, Math.max(0, +localStorage.getItem('book-page') || 0));
+let idx = Math.min(PAGES.length - 1, Math.max(0, +localStorage.getItem(`book-page-${BOOK}`) || 0));
 let turn = null; // { a, b, from, to, t, v, target, commit, raf }: a is the lower page, b the higher; t = 0 shows a, t = 1 shows b
 const setMap = (mesh, map) => { mesh.material.map = map; mesh.material.needsUpdate = true; };
 function show(i) {
@@ -500,7 +524,7 @@ function show(i) {
   buildContent(i)?.scale.setScalar(0.82); if (content[i]) content[i].visible = true;
   [i, i + 1, i - 1].filter((k) => k >= 0 && k < PAGES.length).forEach(ensureModel); // neighbours load ahead of the flip
   markTab(i);
-  localStorage.setItem('book-page', i);
+  localStorage.setItem(`book-page-${BOOK}`, i);
   $('prev').disabled = i === 0; $('next').disabled = i === PAGES.length - 1;
 }
 function startTurn(to) {
@@ -747,6 +771,15 @@ function setNight(on) {
   localStorage.setItem('book-night', on ? 1 : 0);
 }
 $('mode').onclick = () => setNight(!night.on);
+// the other notebook: this one closes and the other is opened in its place
+$('shelf').innerHTML = BOOK === 'adult' ? '← Board games' : 'Adult games 18+ →';
+$('shelf').onclick = () => {
+  if (BOOK === 'board' && !localStorage.getItem('adult-ok') && !confirm('The adult games are for players 18 and over (betting with play points, no real money). Continue?')) return;
+  localStorage.setItem('adult-ok', '1');
+  const to = BOOK === 'adult' ? './' : './?book=adult';
+  if (REDUCED || closed || game) location.href = to; else closeBook(() => (location.href = to));
+};
+if (BOOK === 'adult') document.title = 'Adult Games';
 setNight(night.on);
 
 const fontReady = new FontLoader().loadAsync('https://unpkg.com/three@0.170.0/examples/fonts/gentilis_bold.typeface.json').then((f) => (font = f)).catch((e) => console.error('3D font', e));

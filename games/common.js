@@ -98,13 +98,13 @@ export const ease = {
 // modes: which of 'local' | 'ai' | 'online' the game offers. players: [min, max] seats. help: rules as HTML.
 // actions: buttons shown next to the status in the top bar. settings: extra menu controls. bottom: a bar along the bottom.
 // levels: how good the computer can be (asked each time a vs Computer game starts; the game reads match.level()). null: no choice (pure luck).
-export function createMatch({ game, title, names, rules, onSeat, modes = ['local', 'ai', 'online'], players: [minP, maxP] = [2, 2], help = '', actions = '', settings = '', bottom = '', levels = LEVELS }) {
+export function createMatch({ game, title, names, rules, onSeat, modes = ['local', 'ai', 'online'], players: [minP, maxP] = [2, 2], help = '', actions = '', settings = '', bottom = '', levels = LEVELS, home = '../' }) { // home: where the back arrow goes (the adult games live in their own book)
   const LABELS = { local: 'Players here', ai: 'vs Computer', online: 'Online' };
   if (!modes.includes('ai')) levels = null; // no computer, nothing to ask
   const counts = [...Array(maxP - minP + 1)].map((_, k) => minP + k);
   document.body.insertAdjacentHTML('beforeend', `
     <header class="bar">
-      <a class="back" href="../" aria-label="All games" title="All games">←</a>
+      <a class="back" href="${home}" aria-label="All games" title="All games">←</a>
       <h1>${title}</h1>
       <div class="now"><p id="status" role="status" aria-live="polite"></p><div class="actions">${actions}</div></div>
       <button id="menuBtn" aria-haspopup="dialog">☰ Menu</button>

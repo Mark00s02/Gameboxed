@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Cockfight</title>
+<link rel="icon" type="image/gif" href="../assets/icon/icon.gif">
+<link rel="apple-touch-icon" href="../assets/icon/icon.png">
+<script type="module" src="../assets/icon/favicon.js"></script>
+<link rel="stylesheet" href="common.css">
+<script type="importmap">
+{ "imports": { "three": "https://unpkg.com/three@0.170.0/build/three.module.js", "three/addons/": "https://unpkg.com/three@0.170.0/examples/jsm/" } }
+</script>
+<style>
+  #sides, #amounts { display: inline-flex; gap: 6px; align-items: center; }
+  #sides[hidden], #amounts[hidden], #placeBet[hidden], #hostBtn[hidden], #endGame[hidden] { display: none; }
+  #sides button[data-side="0"][aria-pressed="true"] { background: #d64545; color: #fff; }
+  #sides button[data-side="1"][aria-pressed="true"] { background: #3c7be0; color: #fff; }
+  .scores .chip.red { box-shadow: 0 2px 0 rgba(0,0,0,.25), inset 4px 0 0 #d64545; }
+  .scores .chip.blue { box-shadow: 0 2px 0 rgba(0,0,0,.25), inset 4px 0 0 #3c7be0; }
+  #final { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 8; width: min(560px, 92vw); max-height: 80vh; overflow: auto; padding: 22px 24px; border-radius: 18px;
+    background: #fbf3e4; color: #3b2418; font-family: Nunito, system-ui, sans-serif; box-shadow: 0 20px 60px rgba(0,0,0,.55), 0 0 0 4px #e9b949; animation: pop .5s cubic-bezier(.2,1.6,.4,1); }
+  #final[hidden] { display: none; }
+  #final h2 { margin: 0 0 12px; text-align: center; font: 800 30px Fraunces, Georgia, serif; color: #7a2622; }
+  #final .awards { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; margin-bottom: 12px; }
+  #final .awards p { margin: 0; padding: 8px 12px; border-radius: 10px; background: #f2e2bf; font-weight: 700; text-align: center; }
+  #final .awards b { display: block; font-size: 11px; text-transform: uppercase; letter-spacing: 1px; color: #8a5a2b; }
+  #final tr.me td { font-weight: 800; background: rgba(233,185,73,.25); }
+</style>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { createScene, createMatch, ease, burst, textTexture, seeded, toast } from './common.js';
+import { forestBackdrop } from '../book/world.js';
+import { makeRooster, PLUMES } from './rooster.js';
+
+const V3 = THREE.Vector3;
+const S = createScene({ camera: [0, 6.2, 9.5], target: [0, 0.9, 0], minDistance: 5, maxDistance: 18 });
+S.controls.enableRotate = false; // a ringside seat: zoom in and out, the view stays put
+forestBackdrop(S, [5, 5]);
+
+// ---------- rules: the host brings out two roosters, everyone bets play points, the host starts the fight ----------
+// The round's seed decides both birds and the winner, so every screen sees the same fight. Points are play money only.
+const MAX = 60, BOTS = 3, START = 100, FIGHT_MS = 9000;
+const NAMES = Array.from({ length: MAX }, (_, s) => `Player ${s + 1}`); // createMatch adds online nicknames to these
+const BIRDS = ['Thunder', 'Blaze', 'Pepper', 'Diablo', 'Kidlat', 'Bagyo', 'Rusty', 'Ace', 'Shadow', 'Goldie', 'Hurricane', 'Bruno', 'Captain', 'Rocket', 'Sultan', 'Maverick', 'Tornado', 'Lucky'];
+const SIDES = ['Red', 'Blue'];
+let match, phase = 'lobby', seed = 0, birds = [], odds = [2, 2], winner = 0, bets = {}, pts = {}, wins = {}, best = {}, shownPts = {}, fightStart = 0, ended = false, totalsKey = '', round = 0;
+const mySeat = () => (match?.mode() === 'ai' ? 0 : match?.seat());
+const seated = () => mySeat() !== null && mySeat() !== undefined;
+const seats = () => (match?.mode() === 'ai' ? 1 + BOTS : Math.max(1, match?.present().length || 1));
+const nameOf = (s) => (match?.mode() === 'ai' ? (s ? `Computer ${s}` : 'You') : NAMES[s]);
+const ptsOf = (s) => pts[s] ?? START;
+const fighting = () => phase === 'fight' && performance.now() - fightStart < FIGHT_MS;
+const shown = (s) => (fighting() ? shownPts[s] ?? START : ptsOf(s)); // points don't move until the fight is over
+
+function newRound(sd) {
+  const rnd = seeded(sd), pick = (n) => Math.floor(rnd() * n);
+  const names = [...BIRDS].sort(() => rnd() - 0.5);
+  const plumes = [pick(PLUMES.length)]; plumes.push((plumes[0] + 1 + pick(PLUMES.length - 1)) % PLUMES.length);
+  birds = [0, 1].map((k) => ({ name: names[k], plume: plumes[k], power: 3 + pick(7), speed: 3 + pick(7), grit: 3 + pick(7) }));
+  const strength = (b) => b.power * 1.2 + b.speed + b.grit;
+  const p = Math.min(0.8, Math.max(0.2, strength(birds[0]) / (strength(birds[0]) + strength(birds[1]))));
+  odds = [p, 1 - p].map((q) => Math.max(1.1, Math.round((0.92 / q) * 10) / 10)); // the favourite pays less
+  winner = rnd() < p ? 0 : 1;
+  seed = sd; bets = {}; phase = 'bet'; round++;
+  dressBirds();
+}
+function apply(mv, s = 0) {
+  if (!Number.isInteger(s) || s < 0 || s >= MAX) return false;
+  if (mv?.round !== undefined) { // host: bring out the next pair
+    if (s !== 0 || !Number.isInteger(mv.round) || !['lobby', 'done', 'fight'].includes(phase) || fighting()) return false;
+    newRound(mv.round);
+    botsBet();
+    return true;
+  }
+  if (mv?.bet) {
+    const { side, amount } = mv.bet;
+    if (phase !== 'bet' || bets[s] || ![0, 1].includes(side) || !Number.isInteger(amount) || amount < 1 || amount > ptsOf(s)) return false;
+    pts[s] = ptsOf(s) - amount; bets[s] = { side, amount };
+    return true;
+  }
+  if (mv?.fight) { // host: the fight is decided by the seed; pay the winners now, show it when the birds are done
+    if (s !== 0 || phase !== 'bet') return false;
+    shownPts = Object.fromEntries(Array.from({ length: MAX }, (_, k) => [k, ptsOf(k)]));
+    for (const [k, b] of Object.entries(bets)) {
+      if (b.side !== winner) continue;
+      const pay = Math.round(b.amount * odds[winner]);
+      pts[k] = ptsOf(+k) + pay; wins[k] = (wins[k] || 0) + 1; best[k] = Math.max(best[k] || 0, pay - b.amount);
+    }
+    phase = 'fight'; fightStart = performance.now(); feathersDone = 0; told = false;
+    return true;
+  }
+  if (mv?.end) {
+    if (s !== 0 || phase === 'bet' || fighting() || phase === 'final') return false;
+    phase = 'final'; ended = true;
+    return true;
+  }
+  return false;
+}
+function reset() {
+  const key = `${match?.mode()}:${match?.room()}`;
+  if (key !== totalsKey || ended) { pts = {}; wins = {}; best = {}; totalsKey = key; ended = false; round = 0; }
+  phase = 'lobby'; bets = {}; botTimers.forEach(clearTimeout); botTimers = [];
+  shownFinal = null; told = false;
+  placeBirds();
+}
+// vs Computer: three computer bettors, who mostly back the favourite
+let botTimers = [];
+function botsBet() {
+  if (match?.mode() !== 'ai') return;
+  for (let b = 1; b <= BOTS; b++) {
+    botTimers.push(setTimeout(() => {
+      const fav = odds[0] <= odds[1] ? 0 : 1, side = Math.random() < 0.7 ? fav : 1 - fav, have = ptsOf(b);
+      if (have > 0 && apply({ bet: { side, amount: Math.max(1, Math.round(have * (0.1 + Math.random() * 0.3))) } }, b)) refresh();
+    }, 1200 + Math.random() * 2500));
+  }
+}
+
+// ---------- the pit: sand, a bamboo ring, a hanging lamp ----------
+const sand = new THREE.Mesh(new THREE.CylinderGeometry(4.2, 4.3, 0.24, 64), new THREE.MeshStandardMaterial({ color: 0xd8c08a, roughness: 1 }));
+sand.position.y = -0.12; sand.receiveShadow = true;
+S.scene.add(sand);
+const bamboo = new THREE.MeshStandardMaterial({ color: 0xc8a95a, roughness: 0.6 });
+for (let k = 0; k < 36; k++) {
+  const a = (k / 36) * Math.PI * 2, post = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, 0.8, 8), bamboo);
+  post.position.set(Math.cos(a) * 4.35, 0.4, Math.sin(a) * 4.35); post.castShadow = true;
+  S.scene.add(post);
+}
+for (const y of [0.35, 0.75]) { const rail = new THREE.Mesh(new THREE.TorusGeometry(4.35, 0.05, 8, 96), bamboo); rail.rotation.x = Math.PI / 2; rail.position.y = y; S.scene.add(rail); }
+// the two corners: a red and a blue flag
+[[-3.7, 0xd64545], [3.7, 0x3c7be0]].forEach(([x, c]) => {
+  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 2, 8), bamboo); pole.position.set(x, 1, -1.6);
+  const flag = new THREE.Mesh(new THREE.PlaneGeometry(0.7, 0.45), new THREE.MeshStandardMaterial({ color: c, side: THREE.DoubleSide }));
+  flag.position.set(x + (x < 0 ? 0.36 : -0.36), 1.75, -1.6);
+  S.scene.add(pole, flag);
+});
+const lamp = new THREE.Group();
+const shade = new THREE.Mesh(new THREE.ConeGeometry(0.6, 0.45, 24, 1, true), new THREE.MeshStandardMaterial({ color: 0x2f4f3a, side: THREE.DoubleSide, roughness: 0.5 }));
+const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.14, 16, 12), new THREE.MeshStandardMaterial({ color: 0xfff1c4, emissive: 0xffd27a, emissiveIntensity: 2 }));
+bulb.position.y = -0.12; lamp.add(shade, bulb); lamp.position.set(0, 4.4, 0);
+const cord = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 3, 6), new THREE.MeshStandardMaterial({ color: 0x222222 })); cord.position.y = 1.7; lamp.add(cord);
+S.scene.add(lamp);
+const spot = new THREE.SpotLight(0xffe2b0, 30, 12, 0.75, 0.5); spot.position.set(0, 4.3, 0); spot.target.position.set(0, 0, 0); spot.castShadow = true;
+S.scene.add(spot, spot.target);
+
+// ---------- the two roosters, with name cards above them ----------
+const fighters = [0, 1].map(() => ({ bird: null, label: new THREE.Sprite(new THREE.SpriteMaterial({ transparent: true, depthTest: false })) }));
+fighters.forEach((f) => { f.label.scale.set(2.4, 1.2, 1); f.label.renderOrder = 5; S.scene.add(f.label); });
+function dressBirds() {
+  fighters.forEach((f, k) => {
+    if (f.bird) S.scene.remove(f.bird.group);
+    f.bird = makeRooster(PLUMES[birds[k].plume]);
+    S.scene.add(f.bird.group);
+    const b = birds[k], hex = k ? '#3c7be0' : '#d64545';
+    f.label.material.map?.dispose();
+    f.label.material.map = textTexture((g, w, h) => {
+      g.fillStyle = 'rgba(251,243,228,.95)'; g.beginPath(); g.roundRect(8, 8, w - 16, h - 16, 26); g.fill();
+      g.fillStyle = hex; g.fillRect(8, 8, 18, h - 16);
+      g.fillStyle = '#3b2418'; g.textAlign = 'center';
+      g.font = '800 56px Georgia, serif'; g.fillText(b.name, w / 2 + 8, 78);
+      g.font = '700 30px system-ui'; g.fillText(`${SIDES[k]} corner · Power ${b.power} · Speed ${b.speed} · Grit ${b.grit}`, w / 2 + 8, 128);
+      g.fillStyle = hex; g.font = '900 44px system-ui'; g.fillText(`pays ${odds[k]}×`, w / 2 + 8, 186);
+    }, 640, 220);
+    f.label.material.needsUpdate = true;
+  });
+  placeBirds();
+}
+function placeBirds() {
+  fighters.forEach((f, k) => {
+    f.label.visible = !!f.bird && phase !== 'lobby' && phase !== 'final';
+    if (!f.bird) return;
+    f.bird.group.visible = phase !== 'lobby';
+    f.bird.body.rotation.set(0, 0, 0); f.bird.body.position.set(0, 0, 0);
+  });
+}
+// the fight, all from the clock: walk in, five clashes in the air, the loser goes down, the winner crows
+let feathersDone = 0, told = false;
+S.onFrame(() => {
+  const now = performance.now();
+  fighters.forEach((f, k) => {
+    if (!f.bird) return;
+    const { group, body, head, wings } = f.bird, dir = k ? -1 : 1; // red faces right, blue faces left
+    group.rotation.y = k ? Math.PI : 0;
+    let x = -dir * 2.4, y = 0, flap = 0, bob = Math.sin(now / 160 + k) * 0.05, fall = 0, crow = 0;
+    if (phase === 'fight' || phase === 'done') {
+      const t = Math.min(1, (now - fightStart) / FIGHT_MS);
+      if (t < 0.12) x = -dir * (2.4 - 0.8 * ease.inOut(t / 0.12));
+      else if (t < 0.82) {
+        const c = ((t - 0.12) / 0.7) * 5, ph = c % 1; // five clashes
+        const hop = Math.sin(Math.PI * Math.min(1, ph / 0.6));
+        x = -dir * (1.6 - 1.05 * hop); y = hop * 0.9; flap = hop;
+        if (ph > 0.3 && feathersDone < Math.floor(c) + 1 && k === 1) {
+          feathersDone = Math.floor(c) + 1;
+          for (const j of [0, 1]) burst(S, new V3(0, 1.4, 0), { color: PLUMES[birds[j].plume].neck, count: 18, speed: 3, size: 0.07, gravity: 4 });
+        }
+      } else {
+        x = -dir * 1.6;
+        const e = ease.out(Math.min(1, (t - 0.82) / 0.1));
+        if (k === winner) { crow = e; flap = 0.5 + 0.5 * Math.sin(now / 90); } else fall = e;
+      }
+    } else if (phase === 'bet') bob += Math.max(0, Math.sin(now / 420 + k * 2)) * 0.12; // pecking at the sand while you bet
+    group.position.set(x, y, 0);
+    body.rotation.x = -fall * Math.PI / 2; // knocked onto its side
+    body.position.y = fall * 0.3;
+    head.position.y = 1.43 + bob + crow * 0.08; head.rotation.z = crow * 0.7;
+    wings.forEach((w, i) => (w.rotation.x = (i ? 1 : -1) * flap * 1.1));
+    f.label.position.set(x, phase === 'bet' ? 3.1 : 3.4, 0);
+    f.label.visible = phase === 'bet' || phase === 'fight' || phase === 'done';
+  });
+  if (phase === 'fight' && !fighting()) { phase = 'done'; refresh(); }
+});
+
+// ---------- match ----------
+const $ = (id) => document.getElementById(id);
+let pickSide = null, pickAmt = 25, shownFinal = null;
+const rules = {
+  open: true, apply, reset, turn: () => 0, ai: () => null, result: () => null,
+  start: () => hostNext(), started: () => phase !== 'lobby',
+  describe: () => {
+    const me = mySeat(), mine = bets[me];
+    if (phase === 'lobby') return match?.mode() === 'online' ? `Lobby: ${seats()} here · ${me === 0 ? 'press First fight when everyone has joined' : 'waiting for Player 1 to bring out the roosters'}` : 'Press First fight to bring out the roosters';
+    if (phase === 'final') return 'Final results';
+    const [a, b] = birds;
+    if (phase === 'bet') return `Fight ${round}: ${a.name} (Red, pays ${odds[0]}×) vs ${b.name} (Blue, pays ${odds[1]}×) · ${mine ? `you bet ${mine.amount} on ${SIDES[mine.side]}` : seated() && ptsOf(me) ? 'place your bet!' : 'watching'}${me === 0 ? ' · press Fight! when the bets are in' : ''}`;
+    if (fighting()) return `${a.name} vs ${b.name}: fight!`;
+    const w = birds[winner], res = mine ? (mine.side === winner ? `you win ${Math.round(mine.amount * odds[winner])}!` : `you lose ${mine.amount}`) : '';
+    return `${w.name} (${SIDES[winner]}) wins!${res ? ' · ' + res : ''}${me === 0 ? ' · press Next fight, or End game' : ''}`;
+  },
+  info: () => `<table class="stats"><tr><th>Player</th><th>Points</th><th>Wins</th><th>Bet now</th></tr>${Array.from({ length: seats() }, (_, s) => `<tr><td>${nameOf(s)}${s === mySeat() ? ' <b>(you)</b>' : ''}</td><td>${shown(s)}</td><td>${wins[s] || 0}</td><td>${bets[s] ? `${bets[s].amount} on ${SIDES[bets[s].side]}` : '–'}</td></tr>`).join('')}</table><p>Everyone starts with ${START} play points. No real money.</p>`,
+};
+reset();
+match = createMatch({
+  game: 'cockfight', title: 'Cockfight', names: NAMES, home: '../?book=adult', players: [1, 1], modes: ['ai', 'online'], levels: null, rules,
+  actions: `<div class="chips" id="chips"></div>
+    <span id="sides" role="group" aria-label="Back a rooster" hidden><button data-side="0" aria-pressed="false">Red</button><button data-side="1" aria-pressed="false">Blue</button></span>
+    <span id="amounts" role="group" aria-label="Bet" hidden>${[10, 25, 50].map((a) => `<button data-amt="${a}" aria-pressed="false">${a}</button>`).join('')}<button data-amt="all" aria-pressed="false">All in</button></span>
+    <button id="placeBet" class="go" hidden>Place bet</button>
+    <button id="hostBtn" class="go" hidden>First fight</button>
+    <button id="endGame" hidden>End game</button>`,
+  help: `<p>Two roosters enter the pit. Back the one you think will win, with play points. No real money.</p>
+    <ul><li>Everyone starts with ${START} points. Each rooster has <b>Power</b>, <b>Speed</b> and <b>Grit</b>; the stronger bird is the favourite and pays less (look for "pays 1.4×"). The underdog pays more, and upsets happen!</li>
+    <li>Pick Red or Blue, pick how much, and press <b>Place bet</b>. One bet per fight.</li>
+    <li>The host (Player 1) presses <b>Fight!</b> when the bets are in, then <b>Next fight</b> for a new pair.</li>
+    <li>Between fights the host can press <b>End game</b>: everyone sees the final tally with the most points, the most wins and the biggest win.</li>
+    <li><b>vs Computer</b>: you bet alongside three computer players, who mostly back the favourite.</li></ul>`,
+});
+document.body.insertAdjacentHTML('beforeend', '<div id="final" role="region" aria-label="Final results" hidden></div>');
+function hostNext() {
+  if (mySeat() !== 0 || !match.canPlay()) return;
+  if (phase === 'bet') match.submit({ fight: true });
+  else if (phase === 'lobby' || phase === 'done') match.submit({ round: Math.floor(Math.random() * 2 ** 31) });
+  pickSide = null;
+  refresh();
+}
+$('hostBtn').onclick = hostNext;
+$('endGame').onclick = () => { if (mySeat() === 0 && confirm('End the game for everyone and show the final results?')) { match.submit({ end: true }); refresh(); } };
+$('sides').onclick = (e) => { const b = e.target.closest('[data-side]'); if (b) { pickSide = +b.dataset.side; refresh(); } };
+$('amounts').onclick = (e) => { const b = e.target.closest('[data-amt]'); if (b) { pickAmt = b.dataset.amt === 'all' ? 'all' : +b.dataset.amt; refresh(); } };
+$('placeBet').onclick = () => {
+  const have = ptsOf(mySeat()), amount = pickAmt === 'all' ? have : Math.min(have, pickAmt);
+  if (pickSide === null) { toast('Pick Red or Blue first'); return; }
+  if (match.submit({ bet: { side: pickSide, amount } })) toast(`${amount} on ${birds[pickSide].name} (${SIDES[pickSide]})`);
+  refresh();
+};
+function showFinal() {
+  const box = $('final'), key = phase === 'final' ? 'on' : '';
+  if (key === shownFinal) return;
+  shownFinal = key; box.hidden = !key;
+  if (!key) return;
+  const rank = Array.from({ length: seats() }, (_, s) => s).sort((a, b) => ptsOf(b) - ptsOf(a) || (wins[b] || 0) - (wins[a] || 0));
+  const top = (f) => { const v = Math.max(...rank.map(f)); return v > 0 ? [rank.filter((s) => f(s) === v), v] : [[], 0]; };
+  const [rich, rp] = top(ptsOf), [winners, nw] = top((s) => wins[s] || 0), [big, bw] = top((s) => best[s] || 0);
+  const list = (l) => l.map(nameOf).join(' & ');
+  box.innerHTML = `<h2>Final results</h2>
+    <div class="awards">${rp ? `<p><b>Most points</b>${list(rich)} · ${rp}</p>` : ''}${nw ? `<p><b>Most wins</b>${list(winners)} · ${nw}</p>` : ''}${bw ? `<p><b>Biggest win</b>${list(big)} · +${bw}</p>` : ''}</div>
+    <table class="stats"><tr><th></th><th>Player</th><th>Points</th><th>Wins</th><th>Biggest win</th></tr>
+    ${rank.map((s, k) => `<tr${s === mySeat() ? ' class="me"' : ''}><td>${k + 1}</td><td>${nameOf(s)}</td><td>${ptsOf(s)}</td><td>${wins[s] || 0}</td><td>${best[s] ? '+' + best[s] : '–'}</td></tr>`).join('')}</table>
+    <p class="help">${mySeat() === 0 ? 'Press New game in the menu to start a fresh night.' : 'Waiting for the host to start a new night.'}</p>`;
+  if (rank[0] === mySeat() && rp) burst(S, new V3(0, 2, 0), { count: 200, speed: 8, color: 0xffd54a });
+}
+function refresh() {
+  if (!match) return;
+  const me = mySeat(), online = match.mode() === 'online', inRoom = !online || !!match.room(), host = me === 0 && inRoom;
+  const canBet = phase === 'bet' && seated() && inRoom && !bets[me] && ptsOf(me) > 0;
+  $('sides').hidden = $('amounts').hidden = $('placeBet').hidden = !canBet;
+  if (canBet) birds.forEach((b, k) => ($('sides').children[k].textContent = `${SIDES[k]}: ${b.name} · ${odds[k]}×`));
+  for (const b of document.querySelectorAll('[data-side]')) b.setAttribute('aria-pressed', +b.dataset.side === pickSide);
+  for (const b of document.querySelectorAll('[data-amt]')) b.setAttribute('aria-pressed', String(b.dataset.amt === String(pickAmt)));
+  $('hostBtn').hidden = !host || fighting() || phase === 'final';
+  $('hostBtn').textContent = phase === 'bet' ? 'Fight!' : phase === 'lobby' ? 'First fight' : 'Next fight';
+  $('endGame').hidden = !host || phase !== 'done';
+  $('chips').innerHTML = Array.from({ length: seats() }, (_, s) => s).sort((a, b) => shown(b) - shown(a)).slice(0, 12)
+    .map((s) => `<span class="chip${bets[s] && phase !== 'lobby' ? (bets[s].side ? ' blue' : ' red') : ''}">${nameOf(s)}: ${shown(s)}</span>`).join('');
+  if (phase === 'done' && !told) { // your result, once the dust settles
+    told = true;
+    const mine = bets[me];
+    if (mine) toast(mine.side === winner ? `${birds[winner].name} wins! You win ${Math.round(mine.amount * odds[winner])} points` : `${birds[winner].name} wins. You lose ${mine.amount}`);
+    if (mine?.side === winner) burst(S, new V3(0, 2, 2), { count: 120, speed: 6, color: 0xffd54a });
+  }
+  showFinal();
+  match.status();
+}
+setInterval(refresh, 300);
+refresh();
+window.cf = { S, state: () => ({ phase, round, birds, odds, winner, bets, pts, wins, best }), match, rules, next: hostNext }; // for testing in the console
+</script>
+</body>
+</html>

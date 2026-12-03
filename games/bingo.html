@@ -21,6 +21,17 @@
   #bingo[hidden] { display: none; }
   #winCards { position: fixed; right: 20px; top: 50%; transform: translateY(-50%); z-index: 7; display: flex; flex-direction: column; gap: 10px; max-height: 78vh; overflow: auto; }
   #winCards[hidden] { display: none; }
+  #powers { display: inline-flex; gap: 6px; align-items: center; }
+  #powers[hidden], #endGame[hidden] { display: none; }
+  #wallet { background: #e9b949; border: 0; }
+  #final { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 8; width: min(560px, 92vw); max-height: 80vh; overflow: auto; padding: 22px 24px; border-radius: 18px;
+    background: #fbf3e4; color: #3b2418; font-family: Nunito, system-ui, sans-serif; box-shadow: 0 20px 60px rgba(0,0,0,.55), 0 0 0 4px #e9b949; animation: pop .5s cubic-bezier(.2,1.6,.4,1); }
+  #final[hidden] { display: none; }
+  #final h2 { margin: 0 0 12px; text-align: center; font: 800 30px Fraunces, Georgia, serif; color: #7a2622; }
+  #final .awards { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; margin-bottom: 12px; }
+  #final .awards p { margin: 0; padding: 8px 12px; border-radius: 10px; background: #f2e2bf; font-weight: 700; text-align: center; }
+  #final .awards b { display: block; font-size: 11px; text-transform: uppercase; letter-spacing: 1px; color: #8a5a2b; }
+  #final tr.me td { font-weight: 800; background: rgba(233,185,73,.25); }
   .wc { background: #fbf8ef; color: #1b1b22; border-radius: 14px; padding: 10px; border: 4px solid #3ddc84; box-shadow: 0 12px 30px rgba(0,0,0,.5); animation: pop .5s cubic-bezier(.2,1.6,.4,1); }
   .wc h3 { margin: 0 0 2px; font: 900 18px system-ui; }
   .wc p { margin: 0 0 8px; font: 700 13px system-ui; color: #4b5563; }
@@ -105,7 +116,17 @@ const isLine = (name) => ['Row', 'Column', 'Diagonal'].includes(name);
 
 // ---------- rules: the host's screen picks a seed and calls the balls; anyone may shout Bingo ----------
 let seed = 0, order = [], called = 0, phase = 'lobby', winners = [], winAt = 0, speed = 5, log = '', winBy = {}, winCard = {};
-let totals = {}, totalsKey = ''; // points across the rounds played in this room (or vs Computer session)
+let totals = {}, totalsKey = ''; // points earned across the rounds played in this room (or vs Computer session)
+// Points are also money: spend them in later rounds on powers. Everything bought is a move, so every screen agrees on everyone's points.
+const POWERS = {
+  auto: { name: 'Auto mark', cost: 25, tip: 'Your called numbers are marked for you for the rest of this round' },
+  peek: { name: 'Peek', cost: 10, tip: 'See the next ball before the caller draws it' },
+  dab: { name: 'Lucky dab', cost: 30, tip: 'Mark any one square on your card, even if it has not been called' },
+};
+let spent = {}, bingos = {}, bestWin = {}, autoOn = {}, lucky = {}, ended = false; // lucky[s]: Set of "card:number" squares bought with Lucky dab
+const wallet = (s) => (totals[s] || 0) - (spent[s] || 0);
+const luckyFor = (s, j) => new Set([...(lucky[s] || [])].filter((k) => +k.split(':')[0] === j).map((k) => +k.split(':')[1]));
+const withLucky = (have, s, j) => new Set([...have, ...luckyFor(s, j)]);
 const calledSet = (k = called) => new Set(order.slice(0, k));
 function apply(mv, s = 0) {
   if (mv?.cards !== undefined || mv?.rule !== undefined) { // the host's choices in the lobby, before the cards are dealt
@@ -128,15 +149,38 @@ function apply(mv, s = 0) {
     announce();
     return true;
   }
+  if (mv?.power) {
+    const pw = POWERS[mv.power];
+    if (!pw || !Number.isInteger(s) || s < 0 || wallet(s) < pw.cost) return false;
+    if (mv.power === 'auto' && (autoOn[s] || phase === 'over' || phase === 'final')) return false;
+    if (mv.power !== 'auto' && phase !== 'play') return false;
+    if (mv.power === 'peek' && called >= 75) return false;
+    if (mv.power === 'dab') {
+      const j = mv.card, n = mv.n;
+      if (!Number.isInteger(j) || j < 0 || j >= nCards || !cardFor(s, j).flat().includes(n) || !n) return false;
+      (lucky[s] ??= new Set()).add(`${j}:${n}`);
+      if (s === mySeat()) daub(j, n);
+    }
+    if (mv.power === 'auto') autoOn[s] = true;
+    if (mv.power === 'peek' && s === mySeat()) toast(`Peek: the next ball is ${label(order[called])}`);
+    spent[s] = (spent[s] || 0) + pw.cost;
+    return true;
+  }
+  if (mv?.end) { // the host ends the night: everyone sees the final tally
+    if (s !== 0 || phase === 'play' || phase === 'final') return false;
+    phase = 'final'; ended = true; log = 'Game over: final results';
+    return true;
+  }
   if (mv?.bingo) {
     const at = mv.at, j = mv.card ?? 0;
     if (!Number.isInteger(at) || at < 1 || at > called || !Number.isInteger(s) || s < 0 || winners.includes(s)) return false;
     if (!Number.isInteger(j) || j < 0 || j >= nCards) return false;
     if (phase === 'over' ? at !== winAt : phase !== 'play') return false; // a claim on the same ball as the winner shares the win
-    const best = fullLine(cardFor(s, j), calledSet(at));
+    const best = fullLine(cardFor(s, j), withLucky(calledSet(at), s, j)); // a Lucky dab square counts as called
     if (!best) return false;
     winners.push(s); winAt = at; phase = 'over'; winBy[s] = best.name; winCard[s] = j;
-    totals[s] = (totals[s] || 0) + POINTS[best.name];
+    totals[s] = (totals[s] || 0) + POINTS[best.name]; bingos[s] = (bingos[s] || 0) + 1;
+    if (!bestWin[s] || POINTS[best.name] > POINTS[bestWin[s]]) bestWin[s] = best.name;
     log = `${winners.map((w) => `${nameOf(w)}: ${winBy[w]} +${POINTS[winBy[w]]}`).join(' & ')} on ${label(order[at - 1])}`;
     celebrate(s);
     return true;
@@ -146,7 +190,8 @@ function apply(mv, s = 0) {
 function reset() {
   seed = 0; order = []; called = 0; phase = 'lobby'; winners = []; winAt = 0; log = ''; winBy = {}; winCard = {}; cards.clear(); daubed = []; nCards = 1; rule = 'both';
   const key = `${match?.mode()}:${match?.room()}`;
-  if (key !== totalsKey) { totals = {}; totalsKey = key; } // a new room starts a new scoreboard
+  if (key !== totalsKey || ended) { totals = {}; spent = {}; bingos = {}; bestWin = {}; totalsKey = key; ended = false; } // a new room, or a new night after End game, starts a new scoreboard
+  autoOn = {}; lucky = {}; dabbing = false;
   starting = false; prefSent = false; botTimers.forEach(clearTimeout); botTimers = [];
   layoutCards(); drawBoard(); clearBalls();
   callerPlay('Idle');
@@ -493,7 +538,7 @@ function makeCard(j) {
   S.scene.add(group);
   return { group, mesh, tex, chips: new Map() };
 }
-let daubed = [], autoDaub = localStorage.getItem('bingo-auto') === 'on'; // daubed[j]: numbers marked on card j
+let daubed = [], dabbing = false; // daubed[j]: numbers marked on card j. dabbing: you bought a Lucky dab and are picking its square
 const mySeat = () => (match?.mode() === 'ai' ? 0 : match?.seat());
 const seated = () => mySeat() !== null && mySeat() !== undefined;
 const myCount = () => nCards;
@@ -575,6 +620,7 @@ S.onClick((e) => {
   const n = card[r][c];
   if (!n) return;
   if (marks(j).has(n)) { marks(j).delete(n); drawCards(); return; } // tap again to lift a chip
+  if (dabbing && !calledSet().has(n)) { dabbing = false; match.submit({ power: 'dab', card: j, n }); refresh(); return; }
   if (!calledSet().has(n)) { toast(`${label(n)} hasn't been called yet`); return; }
   daub(j, n);
 });
@@ -584,7 +630,7 @@ function bestClaim() {
   const have = calledSet();
   let best = null;
   myCards()?.forEach((card, j) => {
-    const got = fullLine(card, new Set([...marks(j)].filter((n) => have.has(n))));
+    const ok = withLucky(have, mySeat(), j), got = fullLine(card, new Set([...marks(j)].filter((n) => ok.has(n))));
     if (got && (!best || POINTS[got.name] > POINTS[best.got.name])) best = { j, got };
   });
   return best;
@@ -623,10 +669,10 @@ const rules = {
   describe: () => {
     const setup = `${nCards} card${nCards > 1 ? 's' : ''} each · ${RULES[rule]}`;
     if (phase === 'lobby') return match?.mode() === 'online' ? `Lobby: ${seats()} player${seats() > 1 ? 's' : ''} here · ${setup} · ${mySeat() === 0 ? 'press Start when everyone has joined' : 'waiting for Player 1 to start'}` : `${setup} · press Start`;
-    if (phase === 'over') return log;
+    if (phase === 'over' || phase === 'final') return log;
     return `Ball ${called} of 75${called ? ` · ${label(order[called - 1])}` : ''}${myCards() ? ` · you need ${Math.min(...myCards().map((c, j) => toGo(c, marks(j))))} more` : ''}`;
   },
-  info: () => `<table class="stats"><tr><th>Player</th><th>To go</th><th>Points</th></tr>${standings().map(([s, k]) => `<tr><td>${nameOf(s)}${s === mySeat() ? ' <b>(you)</b>' : ''}</td><td>${phase === 'lobby' ? '' : winners.includes(s) ? `BINGO! ${winBy[s]}` : k}</td><td>${totals[s] || 0}</td></tr>`).join('')}</table><p>${nCards} card${nCards > 1 ? 's' : ''} each · win by ${RULES[rule]}</p><p>${POINT_LIST}</p>`,
+  info: () => `<table class="stats"><tr><th>Player</th><th>To go</th><th>Points</th></tr>${standings().map(([s, k]) => `<tr><td>${nameOf(s)}${s === mySeat() ? ' <b>(you)</b>' : ''}</td><td>${phase === 'lobby' ? '' : winners.includes(s) ? `BINGO! ${winBy[s]}` : k}</td><td>${wallet(s)}</td></tr>`).join('')}</table><p>${nCards} card${nCards > 1 ? 's' : ''} each · win by ${RULES[rule]}</p><p>${POINT_LIST}</p>`,
 };
 function standings() { // how close everyone is, counting every called number (whether they marked it or not)
   const have = calledSet();
@@ -634,12 +680,13 @@ function standings() { // how close everyone is, counting every called number (w
 }
 reset();
 match = createMatch({
-  game: 'bingo', title: 'Bingo', names: NAMES, players: [1, 1], modes: ['ai', 'online'],
+  game: 'bingo', title: 'Bingo', names: NAMES, home: '../?book=adult', players: [1, 1], modes: ['ai', 'online'],
   actions: `<span id="cardPick" role="group" aria-label="Number of cards">Cards ${[1, 2, 3, 4, 5].map((k) => `<button data-cards="${k}" aria-pressed="false">${k}</button>`).join('')}</span>
     <span id="rulePick" role="group" aria-label="Winning rule">Win by ${Object.entries(RULES).map(([k, t]) => `<button data-rule="${k}" aria-pressed="false">${t}</button>`).join('')}</span>
-    <button id="start" class="go" hidden>Start game</button><button id="voice" aria-pressed="true">Voice on</button>`,
+    <button id="start" class="go" hidden>Start game</button>
+    <span id="powers" role="group" aria-label="Powers" hidden><span class="chip" id="wallet"></span>${Object.entries(POWERS).map(([k, p]) => `<button data-power="${k}" title="${p.tip}">${p.name} · ${p.cost}</button>`).join('')}</span>
+    <button id="endGame" hidden title="Finish the night and show the final tally">End game</button><button id="voice" aria-pressed="true">Voice on</button>`,
   settings: `<label>Time between balls <select id="speed"><option value="3">3 seconds</option><option value="5" selected>5 seconds</option><option value="8">8 seconds</option></select></label>
-    <label><input type="checkbox" id="auto"> Mark my cards automatically</label>
     <p class="help">Online, the ball speed is set by Player 1 (the host) when they press Start.</p>`,
   bottom: '<div id="board" class="chips"></div>',
   help: `<p>The caller draws balls from the drum: B 1–15, I 16–30, N 31–45, G 46–60, O 61–75.</p>
@@ -650,14 +697,14 @@ match = createMatch({
     <div class="patterns">${Object.entries(SHAPES).map(([n, rows]) => `<figure><div>${rows.join('').split('').map((x, i) => `<i class="${x === 'X' && i !== 12 ? 'on' : i === 12 ? 'free' : ''}"></i>`).join('')}</div><figcaption>${n} · ${POINTS[n]}</figcaption></figure>`).join('')}</div><ul>
     <li><b>Online</b> works as a lobby: Player 1 creates a room and everyone else joins with the code (up to 60 players). When everyone is in, Player 1 presses <b>Start</b>. Late arrivals still get a card. Points add up over the rounds played in the room.</li>
     <li>If two players shout Bingo on the same ball, they both score.</li>
+    <li><b>Powers</b>: your points are also money. In later rounds spend them on ${Object.values(POWERS).map((p) => `<b>${p.name}</b> (${p.cost}: ${p.tip.toLowerCase()})`).join(', ')}. What you spend comes off your score!</li>
+    <li>Between rounds the host can press <b>End game</b>: everyone sees the final tally, ranked by points, with the most Bingos and the biggest pattern.</li>
     <li><b>vs Computer</b>: you play against 3 computer players with the same number of cards as you. They are quick, but not instant!</li></ul>`,
   rules,
 });
-document.body.insertAdjacentHTML('beforeend', '<button id="bingo" aria-label="Shout Bingo" hidden>BINGO!</button><div id="winCards" role="region" aria-label="Winning cards" hidden></div>'); // big, on the right, easy to hit
+document.body.insertAdjacentHTML('beforeend', '<button id="bingo" aria-label="Shout Bingo" hidden>BINGO!</button><div id="winCards" role="region" aria-label="Winning cards" hidden></div><div id="final" role="region" aria-label="Final results" hidden></div>'); // big, on the right, easy to hit
 $('speed').value = localStorage.getItem('bingo-speed') || '5';
 $('speed').onchange = () => localStorage.setItem('bingo-speed', $('speed').value);
-$('auto').checked = autoDaub;
-$('auto').onchange = () => { autoDaub = $('auto').checked; localStorage.setItem('bingo-auto', autoDaub ? 'on' : 'off'); };
 const showVoice = () => { $('voice').textContent = voice ? 'Voice on' : 'Voice off'; $('voice').setAttribute('aria-pressed', voice); };
 $('voice').onclick = () => { voice = !voice; localStorage.setItem('bingo-voice', voice ? 'on' : 'off'); if (!voice) speechSynthesis?.cancel(); showVoice(); };
 showVoice();
@@ -676,6 +723,14 @@ $('rulePick').onclick = (e) => {
   refresh();
 };
 $('start').onclick = () => startGame();
+$('powers').onclick = (e) => {
+  const k = e.target.closest('[data-power]')?.dataset.power;
+  if (!k || !seated() || wallet(mySeat()) < POWERS[k].cost) return;
+  if (k === 'dab') { dabbing = !dabbing; toast(dabbing ? 'Lucky dab: click any square on your card' : 'Lucky dab cancelled'); refresh(); return; } // paid when you pick the square
+  match.submit({ power: k });
+  refresh();
+};
+$('endGame').onclick = () => { if (mySeat() === 0 && confirm('End the game for everyone and show the final results?')) match.submit({ end: true }); };
 $('bingo').onclick = () => {
   if (!myCards() || phase !== 'play') return;
   const best = bestClaim();
@@ -707,19 +762,49 @@ function showWinningCards() {
     return `<div class="wc"><h3>${nameOf(w)}${w === mySeat() ? ' (you!)' : ''}</h3><p>${winBy[w]} · +${POINTS[winBy[w]]} points${nCards > 1 ? ` · card ${winCard[w] + 1}` : ''}</p><div class="grid">${head}${cells}</div></div>`;
   }).join('');
 }
+// End game: everyone's night, ranked by points, with awards for the most Bingos and the biggest pattern
+let shownFinal = false;
+function showFinal() {
+  const box = $('final');
+  if ((phase === 'final') === shownFinal) return;
+  shownFinal = phase === 'final';
+  box.hidden = !shownFinal;
+  if (!shownFinal) return;
+  const all = Array.from({ length: seats() }, (_, s) => s), pts = (s) => wallet(s);
+  const rank = all.sort((a, b) => pts(b) - pts(a) || (bingos[b] || 0) - (bingos[a] || 0));
+  const top = (f) => { const v = Math.max(...rank.map(f)); return v > 0 ? [rank.filter((s) => f(s) === v), v] : [[], 0]; };
+  const [mostB, nb] = top((s) => bingos[s] || 0), [bigP, bp] = top((s) => POINTS[bestWin[s]] || 0), [rich, rp] = top(pts);
+  const names = (list) => list.map(nameOf).join(' & ');
+  box.innerHTML = `<h2>Final results</h2>
+    <div class="awards">${rp ? `<p><b>Highest points</b>${names(rich)} · ${rp}</p>` : ''}${nb ? `<p><b>Most Bingos</b>${names(mostB)} · ${nb}</p>` : ''}${bp ? `<p><b>Biggest pattern</b>${names(bigP)} · ${bestWin[bigP[0]]}</p>` : ''}</div>
+    <table class="stats"><tr><th></th><th>Player</th><th>Points</th><th>Bingos</th><th>Best</th><th>Spent</th></tr>
+    ${rank.map((s, k) => `<tr${s === mySeat() ? ' class="me"' : ''}><td>${k + 1}</td><td>${nameOf(s)}</td><td>${pts(s)}</td><td>${bingos[s] || 0}</td><td>${bestWin[s] || '–'}</td><td>${spent[s] || 0}</td></tr>`).join('')}</table>
+    <p class="help">${mySeat() === 0 ? 'Press New game in the menu to start a fresh night.' : 'Waiting for the host to start a new night.'}</p>`;
+  if (rank[0] === mySeat() && rp) burst(S, new THREE.Vector3(0, 3, -1.5), { count: 200, speed: 8, color: 0xffd54a });
+}
 let lastRefresh = null; // null, so the empty standings box is hidden on the first refresh
 function refresh() {
   if (!match) return;
   const online = match.mode() === 'online', lobby = phase === 'lobby', inRoom = !online || !!match.room();
   $('start').hidden = !(lobby && mySeat() === 0 && inRoom);
+  const me = mySeat(), cash = seated() ? wallet(me) : 0;
+  $('powers').hidden = !(seated() && inRoom && (phase === 'play' || lobby) && Object.keys(totals).length);
+  $('wallet').textContent = `${cash} pts to spend`;
+  for (const b of document.querySelectorAll('[data-power]')) {
+    const k = b.dataset.power, p = POWERS[k];
+    b.disabled = cash < p.cost || (k === 'auto' ? !!autoOn[me] : phase !== 'play');
+    b.setAttribute('aria-pressed', k === 'auto' ? !!autoOn[me] : k === 'dab' && dabbing);
+  }
+  $('endGame').hidden = !(me === 0 && inRoom && (lobby || phase === 'over') && Object.keys(totals).length);
+  showFinal();
   $('cardPick').hidden = $('rulePick').hidden = !(lobby && mySeat() === 0 && inRoom); // only the host sets up the game
   for (const b of document.querySelectorAll('[data-cards]')) b.setAttribute('aria-pressed', +b.dataset.cards === nCards);
   for (const b of document.querySelectorAll('[data-rule]')) b.setAttribute('aria-pressed', b.dataset.rule === rule);
   if ($('bingo')) { $('bingo').disabled = phase !== 'play' || !myCards(); $('bingo').hidden = phase !== 'play'; $('bingo').classList.toggle('ready', phase === 'play' && !!bestClaim()); }
   showWinningCards();
-  if (autoDaub && myCards() && phase === 'play') { const have = calledSet(); myCards().forEach((card, j) => { for (const n of card.flat()) if (n && have.has(n) && !marks(j).has(n)) daub(j, n); }); }
-  const html = lobby ? '' : standings().sort((a, b) => a[1] - b[1]).slice(0, 12)
-    .map(([s, k]) => `<span class="chip${winners.includes(s) ? ' won' : k === 1 ? ' near' : ''}">${nameOf(s)}: ${winners.includes(s) ? `BINGO! +${POINTS[winBy[s]]}` : `${k} to go`}${totals[s] ? ` · ${totals[s]} pts` : ''}</span>`).join('') + (seats() > 12 ? `<span class="chip">+${seats() - 12} more</span>` : '');
+  if (autoOn[mySeat()] && myCards() && phase === 'play') { const have = calledSet(); myCards().forEach((card, j) => { for (const n of card.flat()) if (n && have.has(n) && !marks(j).has(n)) daub(j, n); }); }
+  const html = lobby || phase === 'final' ? '' : standings().sort((a, b) => a[1] - b[1]).slice(0, 12)
+    .map(([s, k]) => `<span class="chip${winners.includes(s) ? ' won' : k === 1 ? ' near' : ''}">${nameOf(s)}: ${winners.includes(s) ? `BINGO! +${POINTS[winBy[s]]}` : `${k} to go`}${totals[s] ? ` · ${wallet(s)} pts` : ''}</span>`).join('') + (seats() > 12 ? `<span class="chip">+${seats() - 12} more</span>` : '');
   if (html !== lastRefresh) { $('board').innerHTML = lastRefresh = html; $('board').parentElement.hidden = !html; }
   match.status();
 }
@@ -735,7 +820,7 @@ setInterval(() => {
   }
   refresh();
 }, 250);
-window.bingo = { S, wave, rail,  check: (card, nums) => fullLine(card, new Set(nums))?.name ?? null, state: () => ({ phase, called, winners, winBy, totals, nCards, rule, seats: seats(), seat: mySeat(), cards: myCards(), order: order.slice(0, called) }), match, daub, rules, start: startGame }; // for testing in the console
+window.bingo = { S, wave, rail,  check: (card, nums) => fullLine(card, new Set(nums))?.name ?? null, state: () => ({ phase, called, winners, winBy, totals, spent, bingos, bestWin, autoOn, nCards, rule, seats: seats(), seat: mySeat(), cards: myCards(), order: order.slice(0, called) }), match, daub, rules, start: startGame }; // for testing in the console
 </script>
 </body>
 </html>

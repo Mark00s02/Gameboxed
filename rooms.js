@@ -1,7 +1,7 @@
 // Room seats and move relaying, shared by server.js (your PC) and worker.js (Cloudflare). No dependencies.
 // A client is anything with write(text) and end(): a Node response, or a stream writer on Cloudflare.
-const MAX_PLAYERS = { chess: 2, connect4: 2, ttt: 2, battleship: 2, snakes: 4, property: 4, wordsmith: 4, colorclash: 4, wordfactory: 4, bingo: 60 };
-const OPEN = new Set(['bingo']); // lobby games: everyone who joins gets a new seat, up to the maximum
+const MAX_PLAYERS = { chess: 2, connect4: 2, ttt: 2, battleship: 2, snakes: 4, property: 4, wordsmith: 4, colorclash: 4, wordfactory: 4, bingo: 60, cockfight: 60 };
+const OPEN = new Set(['bingo', 'cockfight']); // lobby games: everyone who joins gets a new seat, up to the maximum
 const GAMES = new Set(Object.keys(MAX_PLAYERS));
 // shortcut: rooms live in memory and anyone with a room code can join it; fine for game nights, add accounts if it ever needs to be private.
 const rooms = new Map(); // code -> { game, seats: [id per seat], clients: Map(id -> res), log: [] }
