@@ -105,8 +105,9 @@ function onSeat(seat) {
 function aiShot() {
   const mine = shots[1], gone = new Set(sunk[1].flat());
   const free = (c) => c >= 0 && c < 100 && !mine.has(c);
-  const hits = [...mine].filter(([c, r]) => r === 'hit' && !gone.has(c)).map(([c]) => c);
+  const hits = [...mine].filter(([c, r]) => r === 'hit' && !gone.has(c)).map(([c]) => c), lvl = match.level();
   let options = [];
+  if (lvl === 'Easy' && Math.random() < 0.7) hits.length = 0; // mostly forgets where it hit
   for (const h of hits) for (const dir of [1, 10]) {
     const next = (c, s) => { const n = c + s * dir; return dir === 1 && !rowOK(c, n) ? -1 : n; };
     if (!hits.includes(next(h, 1)) && !hits.includes(next(h, -1))) continue;
@@ -116,7 +117,7 @@ function aiShot() {
     options.push(...[next(lo, -1), next(hi, 1)].filter(free));
   }
   if (!options.length) for (const h of hits) options.push(...[h - 10, h + 10, h % 10 ? h - 1 : -1, h % 10 < 9 ? h + 1 : -1].filter(free));
-  if (!options.length) options = [...Array(100).keys()].filter((c) => free(c) && (Math.floor(c / 10) + c) % 2 === 0);
+  if (!options.length && lvl === 'Hard') options = [...Array(100).keys()].filter((c) => free(c) && (Math.floor(c / 10) + c) % 2 === 0);
   if (!options.length) options = [...Array(100).keys()].filter(free);
   return options[Math.floor(Math.random() * options.length)];
 }

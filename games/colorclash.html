@@ -123,7 +123,8 @@ function bestColor(ids) {
 }
 function aiMove() {
   const hand = hands[turn];
-  const call = hand.length === 2 && Math.random() < 0.85; // the computer sometimes forgets too
+  const lvl = match.level();
+  const call = hand.length === 2 && Math.random() < { Easy: 0.5, Medium: 0.85, Hard: 1 }[lvl]; // the computer sometimes forgets too
   if (phase === 'drawn') return { play: drawn, color: bestColor(hand), call };
   const options = hand.filter((id) => playable(CARDS[id]));
   if (!options.length) return { draw: true };
@@ -134,7 +135,7 @@ function aiMove() {
     if (action) return danger ? 8 : 4;
     return 5 + (card.c === color ? 0.5 : 0) + hand.filter((h) => CARDS[h].c === card.c).length * 0.1;
   };
-  const id = options.sort((a, b) => rank(b) - rank(a))[0];
+  const id = lvl === 'Easy' ? options[Math.floor(Math.random() * options.length)] : options.sort((a, b) => rank(b) - rank(a))[0];
   return { play: id, color: bestColor(hand.filter((h) => h !== id)), call };
 }
 

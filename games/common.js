@@ -97,8 +97,10 @@ export const ease = {
 //          describe?() -> what is happening right now, info?() -> HTML for the menu's "Game status" }
 // modes: which of 'local' | 'ai' | 'online' the game offers. players: [min, max] seats. help: rules as HTML.
 // actions: buttons shown next to the status in the top bar. settings: extra menu controls. bottom: a bar along the bottom.
-export function createMatch({ game, title, names, rules, onSeat, modes = ['local', 'ai', 'online'], players: [minP, maxP] = [2, 2], help = '', actions = '', settings = '', bottom = '' }) {
+// levels: how good the computer can be (asked each time a vs Computer game starts; the game reads match.level()). null: no choice (pure luck).
+export function createMatch({ game, title, names, rules, onSeat, modes = ['local', 'ai', 'online'], players: [minP, maxP] = [2, 2], help = '', actions = '', settings = '', bottom = '', levels = LEVELS }) {
   const LABELS = { local: 'Players here', ai: 'vs Computer', online: 'Online' };
+  if (!modes.includes('ai')) levels = null; // no computer, nothing to ask
   const counts = [...Array(maxP - minP + 1)].map((_, k) => minP + k);
   document.body.insertAdjacentHTML('beforeend', `
     <header class="bar">
@@ -128,6 +130,11 @@ export function createMatch({ game, title, names, rules, onSeat, modes = ['local
       ${help ? `<section><h3>How to play</h3><div class="help">${help}</div></section>` : ''}
       <button id="newGame" class="primary">Start game</button>
     </dialog>
+    ${levels ? `<dialog id="levelPick" aria-labelledby="levelTitle">
+      <h2 id="levelTitle">How good is the computer?</h2>
+      <div class="levels">${Object.entries(levels || {}).map(([l, d]) => `<button data-level="${l}"><b>${l}</b><span>${d}</span></button>`).join('')}</div>
+      <button class="cancel">Back to the menu</button>
+    </dialog>` : ''}
     <div id="roomTag" role="status" hidden></div>
     <aside id="scores" class="scores" aria-label="Scoreboard"><div class="ribbon"><h3>Scoreboard</h3></div></aside>`);
   const $ = (id) => document.getElementById(id);
@@ -135,6 +142,7 @@ export function createMatch({ game, title, names, rules, onSeat, modes = ['local
   const chips = document.querySelector('.actions > .chips, .bottom > .chips');
   if (chips) { const from = chips.parentElement; $('scores').firstChild.append(chips); if (from.matches('.bottom') && !from.children.length) from.remove(); }
 
+  let level = levels?.[localStorage.getItem(`${game}-level`)] ? localStorage.getItem(`${game}-level`) : 'Medium';
   let started = false, begun = false; // started: the host pressed Start in this online room. begun: the menu's first Start was pressed
   // online nicknames go after the seat's own name ("Red (Sam)"). The game's names array is updated in place, so the game's own text shows them too.
   const BASE = names.slice(), clean = (t) => String(t || '').replace(/[<>&"'`]/g, '').trim().slice(0, 16);
@@ -151,7 +159,7 @@ export function createMatch({ game, title, names, rules, onSeat, modes = ['local
   function statusText() {
     const r = rules.result();
     if (r) return r.text;
-    if (thinking) return `Computer (${names[rules.turn()]}) is thinking…`;
+    if (thinking) return `Computer (${names[rules.turn()]}${levels ? `, ${level}` : ''}) is thinking…`;
     if (mode === 'online' && !roomCode) return 'Open the menu to create or join a room';
     if (mode === 'online' && !isStarted() && !rules.open) return seat === 0 ? 'Share the room code, then press Start game' : 'Waiting for the host to start the game';
     let s = rules.describe?.() ?? `${names[rules.turn()]} to move`;
@@ -166,7 +174,7 @@ export function createMatch({ game, title, names, rules, onSeat, modes = ['local
   function info() {
     const you = mode === 'ai' ? 0 : mode === 'online' ? seat : null;
     const list = names.slice(0, count).map((n, k) => `<li>${n}${k === you ? ' <b>(you)</b>' : mode === 'ai' && k ? ' (computer)' : ''}${mode === 'online' && roomCode && !present[k] ? ' · not here yet' : ''}${k === rules.turn() && !rules.result() ? ' ← turn' : ''}</li>`).join('');
-    return `<p class="now-text">${statusText()}</p>${rules.info?.() ?? `<ul class="who">${list}</ul>`}`; // games with their own table already list the players
+    return `<p class="now-text">${statusText()}</p>${mode === 'ai' && levels ? `<p>Computer: <b>${level}</b></p>` : ''}${rules.info?.() ?? `<ul class="who">${list}</ul>`}`; // games with their own table already list the players
   }
   // ---------- win / lose banners ----------
   // rules.result() may say who won ({ winners: [seats] }); games where players finish one by one also give
@@ -282,6 +290,7 @@ export function createMatch({ game, title, names, rules, onSeat, modes = ['local
   };
   // the menu's bottom button: Start / New game, or online: Create room (code box empty), Join room (code typed), then the host's Start
   function primary() {
+    if (mode === 'ai' && levels) { menu.close(); $('levelPick').showModal(); return; } // ask how good the computer should be, then start
     if (mode !== 'online') { begun = true; newGame(); menu.close(); return; }
     if (!roomCode) {
       const abc = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789', typed = $('code').value.trim().toUpperCase(); // no 0/O or 1/I to mix up
@@ -294,6 +303,14 @@ export function createMatch({ game, title, names, rules, onSeat, modes = ['local
   }
   const menu = $('menu');
   $('newGame').onclick = primary;
+  if (levels) $('levelPick').onclick = (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    $('levelPick').close();
+    if (!b.dataset.level) { $('info').innerHTML = info(); menu.showModal(); return; }
+    level = b.dataset.level; localStorage.setItem(`${game}-level`, level);
+    begun = true; newGame();
+  };
   $('roomTag').onclick = (e) => e.target.id === 'tagStart' && primary();
   $('join').onsubmit = (e) => { e.preventDefault(); primary(); };
   $('code').oninput = status;
@@ -315,11 +332,13 @@ export function createMatch({ game, title, names, rules, onSeat, modes = ['local
 
   return {
     submit, canPlay, status, newGame, present: () => present,
-    mode: () => mode, players: () => count, seat: () => (mode === 'online' ? seat : 0), room: () => roomCode,
+    mode: () => mode, level: () => level, players: () => count, seat: () => (mode === 'online' ? seat : 0), room: () => roomCode,
     isHuman: (s) => mode === 'local' || (mode === 'ai' ? s === 0 : s === seat),
     send: (move) => mode === 'online' && roomCode && post({ type: 'move', move }), // for replies outside your turn (Sea Battle hit/miss answers)
   };
 }
+
+const LEVELS = { Easy: 'Makes mistakes and misses things. Good for learning.', Medium: 'A fair game: plays well, but not perfectly.', Hard: 'Plays its very best move every time.' };
 
 // ---------- helpers for the newer games ----------
 const gltfCache = new Map();

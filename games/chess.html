@@ -50,7 +50,7 @@ function result() {
   return null;
 }
 const worker = new Worker(new URL('./chess-worker.js', import.meta.url), { type: 'module' });
-const ai = () => new Promise((resolve) => { worker.onmessage = (e) => resolve(e.data); worker.postMessage(game.fen()); });
+const ai = () => new Promise((resolve) => { worker.onmessage = (e) => resolve(e.data); worker.postMessage({ fen: game.fen(), ...{ Easy: { depth: 1, noise: 250 }, Medium: { depth: 2, noise: 60 }, Hard: { depth: 3, noise: 6 } }[match.level()] }); });
 
 // ---------- 3D: the board and piece models from the glTF ----------
 const root = new THREE.Group();

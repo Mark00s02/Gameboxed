@@ -607,7 +607,8 @@ function botsListen() {
     const j = seatCards(b).findIndex((card) => fullLine(card, have));
     if (j < 0) continue;
     const at = called;
-    botTimers.push(setTimeout(() => { if (rules.apply({ bingo: true, at, card: j }, b)) match.status(); }, 2000 + Math.random() * 1000)); // 2-3 s: you have a moment to beat them
+    const [wait, extra] = { Easy: [4500, 2000], Medium: [2000, 1000], Hard: [1000, 600] }[match.level()]; // Medium: 2-3 s, a moment to beat them
+    botTimers.push(setTimeout(() => { if (rules.apply({ bingo: true, at, card: j }, b)) match.status(); }, wait + Math.random() * extra));
   }
 }
 

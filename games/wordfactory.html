@@ -127,7 +127,8 @@ function result() {
 }
 // Computer: knows every word but only "spots" some of them, short ones more often
 function aiMove() {
-  return { words: solve().filter((w) => Math.random() < (w.length <= 4 ? 0.22 : w.length <= 6 ? 0.12 : 0.05)) };
+  const k = { Easy: 0.45, Medium: 1, Hard: 1.9 }[match.level()];
+  return { words: solve().filter((w) => Math.random() < k * (w.length <= 4 ? 0.22 : w.length <= 6 ? 0.12 : 0.05)) };
 }
 
 // ---------- 3D: a steel tray of cubes under a press that lifts while you hunt ----------

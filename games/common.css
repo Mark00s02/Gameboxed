@@ -27,9 +27,9 @@ button.primary:hover, .actions button.go:hover { background: #6fa047; }
 .bottom { position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%); z-index: 5; padding: 10px; border-radius: 16px; }
 
 /* menu window: a page of the notebook */
-dialog#menu { width: min(440px, 92vw); max-height: 86vh; overflow: auto; padding: 20px 22px; border: 0; border-radius: 16px; font-family: Nunito, system-ui, sans-serif; color: #3b2418;
+dialog#menu, dialog#levelPick { width: min(440px, 92vw); max-height: 86vh; overflow: auto; padding: 20px 22px; border: 0; border-radius: 16px; font-family: Nunito, system-ui, sans-serif; color: #3b2418;
   background: linear-gradient(90deg, rgba(120,80,40,.10), transparent 6%), repeating-linear-gradient(0deg, transparent 0 27px, rgba(90,130,170,.16) 27px 28px), #fbf3e4; box-shadow: 0 20px 60px rgba(0,0,0,.5), inset 0 0 0 1px rgba(120,80,40,.2); scrollbar-color: #c9a878 transparent; }
-dialog#menu::backdrop { background: rgba(20,12,6,.5); backdrop-filter: blur(2px); }
+dialog#menu::backdrop, dialog#levelPick::backdrop { background: rgba(20,12,6,.5); backdrop-filter: blur(2px); }
 .menu-head { display: flex; align-items: center; justify-content: space-between; }
 .menu-head h2 { margin: 0; font: 800 24px Fraunces, Georgia, serif; color: #7a2622; }
 #closeMenu { padding: 6px 11px; }
@@ -103,7 +103,7 @@ html.embed, html.embed body { background: transparent; color-scheme: normal; }
 
 /* scoreboard: a stitched ribbon bookmark hanging at the left, with a brass eyelet */
 .scores { position: fixed; left: 24px; top: 60px; z-index: 4; width: 196px; filter: drop-shadow(0 10px 14px rgba(0,0,0,.45)); animation: hang .7s cubic-bezier(.2,1.5,.4,1); transform-origin: top center; }
-.scores:has(.chips:empty), .scores:has(.ribbon[hidden]) { display: none; }
+.scores:not(:has(.chips)), .scores:has(.chips:empty), .scores:has(.ribbon[hidden]) { display: none; }
 .scores::before { content: ''; position: absolute; z-index: 1; top: 9px; left: 50%; width: 12px; height: 12px; margin-left: -6px; border-radius: 50%; background: radial-gradient(circle at 35% 35%, #fff1bf, #c8952f 60%, #7a5418); box-shadow: inset 0 0 0 2px rgba(0,0,0,.25); }
 .scores .ribbon { position: relative; max-height: 62vh; overflow: auto; padding: 30px 16px 48px; color: #fbeedd; font-family: Nunito, system-ui, sans-serif;
   background: linear-gradient(90deg, rgba(0,0,0,.22), transparent 14%, transparent 86%, rgba(0,0,0,.22)), repeating-linear-gradient(90deg, rgba(255,255,255,.035) 0 1px, transparent 1px 3px), #a3312f;
@@ -115,3 +115,16 @@ html.embed, html.embed body { background: transparent; color-scheme: normal; }
 .scores .chip.turn { transform: translateX(7px); box-shadow: 0 2px 0 rgba(0,0,0,.25), inset 4px 0 0 #e0a92a; }
 @keyframes hang { from { transform: translateY(-60px) rotate(-4deg); opacity: 0; } }
 @media (max-width: 700px) { .scores { top: 150px; left: 10px; width: 140px; } #roomTag { top: 150px; } }
+
+/* the computer's difficulty, asked when a vs Computer game starts */
+dialog#levelPick { width: min(380px, 92vw); text-align: center; }
+#levelPick h2 { margin: 4px 0 16px; font: 800 22px Fraunces, Georgia, serif; color: #7a2622; }
+#levelPick .levels { display: flex; flex-direction: column; gap: 10px; }
+#levelPick .levels button { display: flex; flex-direction: column; gap: 2px; padding: 12px 16px; text-align: left; background: #eedfc0; }
+#levelPick .levels button:hover { background: #f6e9cc; }
+#levelPick .levels b { font-size: 17px; }
+#levelPick .levels span { font-size: 13px; font-weight: 600; opacity: .8; }
+#levelPick .levels button[data-level="Easy"] { box-shadow: inset 5px 0 0 #5f8d3a, 0 3px 0 #b8976a; }
+#levelPick .levels button[data-level="Medium"] { box-shadow: inset 5px 0 0 #e9b949, 0 3px 0 #b8976a; }
+#levelPick .levels button[data-level="Hard"] { box-shadow: inset 5px 0 0 #a3312f, 0 3px 0 #b8976a; }
+#levelPick .cancel { margin-top: 14px; background: transparent; box-shadow: none; text-decoration: underline; font-weight: 700; opacity: .75; }

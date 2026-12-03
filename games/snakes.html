@@ -315,7 +315,7 @@ const place = (n) => (n === 0 ? 'start' : n);
 // ---------- match ----------
 const roll = () => 1 + Math.floor(Math.random() * 6);
 const match = createMatch({
-  game: 'snakes', title: 'Snakes & Ladders', names: NAMES, players: [2, 4],
+  game: 'snakes', title: 'Snakes & Ladders', names: NAMES, players: [2, 4], levels: null, // the computer only rolls: nothing to be good at
   actions: '<button id="roll" class="go">🎲 Roll</button>',
   help: `<p>Climb the steps to the flag on square 100. Take turns rolling the die (click the Roll button, the die itself, or press Space) and move that many squares.</p>
     <ul><li>Land at the foot of a <b>ladder</b> to climb it.</li><li>Land on a <b>snake's head</b> and it swallows you, you come out at its tail.</li>

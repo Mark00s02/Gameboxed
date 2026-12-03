@@ -49,6 +49,8 @@ function check() {
 // Computer: score each empty cell by the lines through it that are still open; finishing four or blocking three dominates.
 const OWN = [1, 5, 40, 10000], THEIRS = [1, 4, 30, 2000];
 function aiMove() {
+  const free = [...board.keys()].filter((i) => board[i] === -1);
+  if (Math.random() < { Easy: 0.5, Medium: 0.2, Hard: 0 }[match.level()]) return free[Math.floor(Math.random() * free.length)];
   let best = -1, bestV = -1;
   for (let i = 0; i < 64; i++) {
     if (board[i] !== -1) continue;

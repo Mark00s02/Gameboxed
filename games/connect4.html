@@ -66,12 +66,15 @@ function negamax(depth, alpha, beta, p, n) {
   return best;
 }
 function aiMove() {
+  const depth = { Easy: 1, Medium: 3, Hard: 6 }[match.level()];
+  const open = ORDER.filter((c) => grid[c].length < ROWS);
+  if (match.level() === 'Easy' && Math.random() < 0.35) return open[Math.floor(Math.random() * open.length)]; // a careless drop
   let best = null, bestV = -Infinity;
   for (const c of ORDER) {
     if (grid[c].length >= ROWS) continue;
     const r = grid[c].length;
     grid[c].push(turn);
-    const v = wins(c, r, turn) ? Infinity : -negamax(6, -Infinity, -bestV, 1 - turn, filled + 1);
+    const v = wins(c, r, turn) ? Infinity : -negamax(depth, -Infinity, -bestV, 1 - turn, filled + 1);
     grid[c].pop();
     if (v > bestV) { bestV = v; best = c; }
   }

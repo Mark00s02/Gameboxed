@@ -257,7 +257,7 @@ match = createMatch({
     info: () => `<table class="stats"><tr><th>Player</th><th>Cash</th><th>On</th><th>Owns</th></tr>${cash.map((c, k) => `<tr><td><span class="dot" style="background:${hex(k)}"></span>${NAMES[k]}${out[k] ? ' (out)' : ''}</td><td>$${c}</td><td>${SQ[pos[k]].name}</td><td>${Object.keys(owner).filter((i) => owner[i] === k).map((i) => SQ[i].name).join(', ') || '–'}</td></tr>`).join('')}</table>`,
     ai: async () => {
       await queue;
-      if (phase === 'buy') return { buy: cash[turn] - SQ[pos[turn]].price >= 250 };
+      if (phase === 'buy') { const left = cash[turn] - SQ[pos[turn]].price; return { buy: { Easy: left >= 0 && Math.random() < 0.5, Medium: left >= 250, Hard: left >= 100 }[match.level()] }; }
       return { roll: roll() };
     },
   },

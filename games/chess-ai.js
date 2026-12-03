@@ -38,12 +38,12 @@ function search(game, depth, alpha, beta, ply) {
   return best;
 }
 
-export function bestMove(game, depth = 3) {
+export function bestMove(game, depth = 3, noise = 6) { // noise in centipawns: big noise means it misjudges moves
   let best = null, bestV = -Infinity;
   for (const m of game.moves({ verbose: true })) {
     const d = gain(m);
     play(game, m);
-    const v = d - search(game, depth - 1, -Infinity, d - bestV + 6, 1) + Math.random() * 6; // a little noise so games differ
+    const v = d - search(game, depth - 1, -Infinity, d - bestV + noise, 1) + Math.random() * noise; // a little noise so games differ
     game.undo();
     if (v > bestV) { bestV = v; best = m; }
   }
