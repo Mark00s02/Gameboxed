@@ -332,6 +332,7 @@ export function createMatch({ game, title, names, rules, onSeat, modes = ['local
 
   return {
     submit, canPlay, status, newGame, present: () => present,
+    restart: () => (mode !== 'online' ? newGame() : seat === 0 && roomCode && post({ type: 'reset' })), // a new round for everyone, without the menu
     mode: () => mode, level: () => level, players: () => count, seat: () => (mode === 'online' ? seat : 0), room: () => roomCode,
     isHuman: (s) => mode === 'local' || (mode === 'ai' ? s === 0 : s === seat),
     send: (move) => mode === 'online' && roomCode && post({ type: 'move', move }), // for replies outside your turn (Sea Battle hit/miss answers)

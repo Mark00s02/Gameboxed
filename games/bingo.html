@@ -27,6 +27,11 @@
   #final { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 8; width: min(560px, 92vw); max-height: 80vh; overflow: auto; padding: 22px 24px; border-radius: 18px;
     background: #fbf3e4; color: #3b2418; font-family: Nunito, system-ui, sans-serif; box-shadow: 0 20px 60px rgba(0,0,0,.55), 0 0 0 4px #e9b949; animation: pop .5s cubic-bezier(.2,1.6,.4,1); }
   #final[hidden] { display: none; }
+  #next { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); z-index: 7; width: max-content; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: center; max-width: 92vw;
+    padding: 12px 16px; border-radius: 16px; background: #fbf3e4; color: #3b2418; font: 700 15px Nunito, system-ui, sans-serif; box-shadow: 0 12px 34px rgba(0,0,0,.45), 0 0 0 3px #e9b949; }
+  #next[hidden], #next [hidden] { display: none; }
+  #next b { font-size: 20px; color: #7a2622; }
+  #final .go { display: block; margin: 12px auto 0; }
   #final h2 { margin: 0 0 12px; text-align: center; font: 800 30px Fraunces, Georgia, serif; color: #7a2622; }
   #final .awards { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; margin-bottom: 12px; }
   #final .awards p { margin: 0; padding: 8px 12px; border-radius: 10px; background: #f2e2bf; font-weight: 700; text-align: center; }
@@ -192,7 +197,7 @@ function reset() {
   const key = `${match?.mode()}:${match?.room()}`;
   if (key !== totalsKey || ended) { totals = {}; spent = {}; bingos = {}; bestWin = {}; totalsKey = key; ended = false; } // a new room, or a new night after End game, starts a new scoreboard
   autoOn = {}; lucky = {}; dabbing = false;
-  starting = false; prefSent = false; botTimers.forEach(clearTimeout); botTimers = [];
+  starting = false; prefSent = false; nextSent = false; botTimers.forEach(clearTimeout); botTimers = [];
   layoutCards(); drawBoard(); clearBalls();
   callerPlay('Idle');
 }
@@ -660,7 +665,7 @@ function botsListen() {
 
 // ---------- match ----------
 const $ = (id) => document.getElementById(id);
-let match, lastCall = 0, starting = false, prefSent = false;
+let match, lastCall = 0, starting = false, prefSent = false, overAt = 0, autoNext = false, nextSent = false; // overAt: when the last Bingo landed; autoNext: deal as soon as the lobby is set up
 let pref = Math.min(5, Math.max(1, +localStorage.getItem('bingo-cards') || 1)); // the host's saved choices
 let prefRule = RULES[localStorage.getItem('bingo-rule')] ? localStorage.getItem('bingo-rule') : 'both';
 const POINT_LIST = `Line (row, column or diagonal) ${POINTS.Row} · ${Object.keys(SHAPES).map((n) => `${n} ${POINTS[n]}`).join(' · ')}`;
@@ -698,11 +703,13 @@ match = createMatch({
     <li><b>Online</b> works as a lobby: Player 1 creates a room and everyone else joins with the code (up to 60 players). When everyone is in, Player 1 presses <b>Start</b>. Late arrivals still get a card. Points add up over the rounds played in the room.</li>
     <li>If two players shout Bingo on the same ball, they both score.</li>
     <li><b>Powers</b>: your points are also money. In later rounds spend them on ${Object.values(POWERS).map((p) => `<b>${p.name}</b> (${p.cost}: ${p.tip.toLowerCase()})`).join(', ')}. What you spend comes off your score!</li>
+    <li>After a Bingo the next round starts by itself in 15 seconds with the same cards and rule. The host can start it straight away, go back to change the cards or rule, or end the game.</li>
     <li>Between rounds the host can press <b>End game</b>: everyone sees the final tally, ranked by points, with the most Bingos and the biggest pattern.</li>
     <li><b>vs Computer</b>: you play against 3 computer players with the same number of cards as you. They are quick, but not instant!</li></ul>`,
   rules,
 });
-document.body.insertAdjacentHTML('beforeend', '<button id="bingo" aria-label="Shout Bingo" hidden>BINGO!</button><div id="winCards" role="region" aria-label="Winning cards" hidden></div><div id="final" role="region" aria-label="Final results" hidden></div>'); // big, on the right, easy to hit
+document.body.insertAdjacentHTML('beforeend', '<button id="bingo" aria-label="Shout Bingo" hidden>BINGO!</button><div id="winCards" role="region" aria-label="Winning cards" hidden></div><div id="final" role="region" aria-label="Final results" hidden></div>'
+  + '<div id="next" role="region" aria-label="Next round" hidden><span id="nextText"></span><button id="nextNow" class="go">Next round now</button><button id="nextSetup">Change cards or rule</button><button id="nextEnd">End game</button></div>'); // big, on the right, easy to hit
 $('speed').value = localStorage.getItem('bingo-speed') || '5';
 $('speed').onchange = () => localStorage.setItem('bingo-speed', $('speed').value);
 const showVoice = () => { $('voice').textContent = voice ? 'Voice on' : 'Voice off'; $('voice').setAttribute('aria-pressed', voice); };
@@ -723,6 +730,25 @@ $('rulePick').onclick = (e) => {
   refresh();
 };
 $('start').onclick = () => startGame();
+// between rounds: the next one starts by itself with the same setup, so nobody has to go through the menu
+const NEXT_MS = 15000;
+function nextRound(auto) {
+  if (mySeat() !== 0 || nextSent) return;
+  nextSent = true; autoNext = auto;
+  match.restart();
+}
+$('nextNow').onclick = () => nextRound(true);
+$('nextSetup').onclick = () => nextRound(false); // back to the lobby to pick cards and the rule
+$('nextEnd').onclick = () => $('endGame').click();
+$('final').onclick = (e) => e.target.id === 'newNight' && nextRound(false);
+function showNext() {
+  const host = mySeat() === 0, left = Math.max(0, Math.ceil((overAt + NEXT_MS - performance.now()) / 1000));
+  $('next').hidden = phase !== 'over';
+  if (phase !== 'over') return;
+  $('nextText').innerHTML = `Next round in <b>${left}</b> s`;
+  $('nextNow').hidden = $('nextSetup').hidden = !host;
+  $('nextEnd').hidden = !host || $('endGame').hidden;
+}
 $('powers').onclick = (e) => {
   const k = e.target.closest('[data-power]')?.dataset.power;
   if (!k || !seated() || wallet(mySeat()) < POWERS[k].cost) return;
@@ -779,7 +805,7 @@ function showFinal() {
     <div class="awards">${rp ? `<p><b>Highest points</b>${names(rich)} · ${rp}</p>` : ''}${nb ? `<p><b>Most Bingos</b>${names(mostB)} · ${nb}</p>` : ''}${bp ? `<p><b>Biggest pattern</b>${names(bigP)} · ${bestWin[bigP[0]]}</p>` : ''}</div>
     <table class="stats"><tr><th></th><th>Player</th><th>Points</th><th>Bingos</th><th>Best</th><th>Spent</th></tr>
     ${rank.map((s, k) => `<tr${s === mySeat() ? ' class="me"' : ''}><td>${k + 1}</td><td>${nameOf(s)}</td><td>${pts(s)}</td><td>${bingos[s] || 0}</td><td>${bestWin[s] || '–'}</td><td>${spent[s] || 0}</td></tr>`).join('')}</table>
-    <p class="help">${mySeat() === 0 ? 'Press New game in the menu to start a fresh night.' : 'Waiting for the host to start a new night.'}</p>`;
+    ${mySeat() === 0 ? '<button class="go" id="newNight">Start a new night</button>' : '<p class="help">Waiting for the host to start a new night.</p>'}`;
   if (rank[0] === mySeat() && rp) burst(S, new THREE.Vector3(0, 3, -1.5), { count: 200, speed: 8, color: 0xffd54a });
 }
 let lastRefresh = null; // null, so the empty standings box is hidden on the first refresh
@@ -801,7 +827,7 @@ function refresh() {
   for (const b of document.querySelectorAll('[data-cards]')) b.setAttribute('aria-pressed', +b.dataset.cards === nCards);
   for (const b of document.querySelectorAll('[data-rule]')) b.setAttribute('aria-pressed', b.dataset.rule === rule);
   if ($('bingo')) { $('bingo').disabled = phase !== 'play' || !myCards(); $('bingo').hidden = phase !== 'play'; $('bingo').classList.toggle('ready', phase === 'play' && !!bestClaim()); }
-  showWinningCards();
+  showWinningCards(); showNext();
   if (autoOn[mySeat()] && myCards() && phase === 'play') { const have = calledSet(); myCards().forEach((card, j) => { for (const n of card.flat()) if (n && have.has(n) && !marks(j).has(n)) daub(j, n); }); }
   const html = lobby || phase === 'final' ? '' : standings().sort((a, b) => a[1] - b[1]).slice(0, 12)
     .map(([s, k]) => `<span class="chip${winners.includes(s) ? ' won' : k === 1 ? ' near' : ''}">${nameOf(s)}: ${winners.includes(s) ? `BINGO! +${POINTS[winBy[s]]}` : `${k} to go`}${totals[s] ? ` · ${wallet(s)} pts` : ''}</span>`).join('') + (seats() > 12 ? `<span class="chip">+${seats() - 12} more</span>` : '');
@@ -814,6 +840,8 @@ setInterval(() => {
   const online = match.mode() === 'online';
   // arriving in a lobby, tell the room how many cards you'd like (your saved choice)
   if (phase === 'lobby' && !prefSent && mySeat() === 0 && match.canPlay() && (!online || match.room())) { prefSent = true; match.submit({ cards: pref, rule: prefRule }); }
+  if (phase === 'lobby' && autoNext && prefSent && nCards === pref && rule === prefRule) { autoNext = false; startGame(); } // the setup is back in place: deal straight away
+  if (phase === 'over') { overAt ||= performance.now(); if (performance.now() - overAt > NEXT_MS) nextRound(true); } else overAt = 0;
   if (phase === 'play' && called < 75 && match.canPlay()) {
     const s = mySeat(), wait = speed * 1000 * (s === 0 ? 1 : 2.5) + (s || 0) * 300;
     if (performance.now() - lastCall > wait && (s === 0 || online)) { lastCall = performance.now(); match.submit({ call: called + 1 }); botsListen(); }
