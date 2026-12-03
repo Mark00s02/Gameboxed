@@ -50,7 +50,7 @@
 <div id="tip"></div>
 <button class="mode" id="mode" aria-pressed="false"></button>
 <button class="mode" id="shelf"></button>
-<div class="credit">Icons: <a href="https://game-icons.net">game-icons.net</a> (CC BY 3.0) · Models: Quaternius Stylized Nature MegaKit &amp; Ultimate Animated Character Pack (CC0), Kenney (CC0), Khronos chess set (CC BY 4.0)</div>
+<div class="credit">Icons: <a href="https://game-icons.net">game-icons.net</a> (CC BY 3.0) · Models: Quaternius Stylized Nature MegaKit &amp; Ultimate Animated Character Pack (CC0), Kenney (CC0), Khronos chess set (CC BY 4.0), rooster by Čestmír Dammer (CC0)</div>
 <script type="module">
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
@@ -476,7 +476,12 @@ const ADULT_BUILD = [
     const ring = shadows(new THREE.Mesh(new THREE.CylinderGeometry(1.1, 1.15, 0.08, 40), std(0xd8c08a, { roughness: 1 })));
     ring.position.y = 0.04;
     const out = [ring];
-    [[-0.65, 0, PLUMES[0]], [0.65, Math.PI, PLUMES[1]]].forEach(([x, ry, plume]) => { const r = makeRooster(plume); r.group.scale.setScalar(0.75); r.group.position.set(x, 0.08, 0); r.group.rotation.y = ry; out.push(r.group); });
+    for (const [x, ry, plume] of [[-0.6, 0, PLUMES[0]], [0.6, Math.PI, PLUMES[2]]]) {
+      const r = await makeRooster(plume, 1.1);
+      r.group.position.set(x, 0.08, 0); r.group.rotation.y = ry;
+      S.onFrame((dt) => r.update(dt)); // idling: breathing, looking around
+      out.push(r.group);
+    }
     return out;
   },
 ];
