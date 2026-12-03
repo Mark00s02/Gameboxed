@@ -1,3 +1,4 @@
+@view-transition { navigation: auto; } /* the dashboard and the games cross-fade into each other */
 html, body { margin: 0; height: 100%; overflow: hidden; background: radial-gradient(circle at 50% 35%, #2b303c, #0d0f14); font-family: system-ui, sans-serif; color: #e8e8ea; }
 canvas { display: block; touch-action: none; }
 button { font: inherit; color: inherit; background: #2c313c; border: 0; border-radius: 9px; padding: 8px 14px; cursor: pointer; }
@@ -78,3 +79,6 @@ table.stats td, table.stats th { padding: 5px 6px; text-align: left; border-bott
 #banner.mid h2 { color: #8ab4ff; }
 @keyframes pop { from { transform: scale(.4); opacity: 0; } }
 .toast { position: fixed; top: 78px; left: 50%; transform: translateX(-50%); z-index: 25; padding: 9px 18px; border-radius: 99px; background: rgba(20,22,28,.92); border: 1px solid #8ab4ff; font-weight: 700; animation: pop .35s ease-out; }
+
+/* inside the dashboard: see-through, so the forest shows behind the game */
+html.embed, html.embed body { background: transparent; color-scheme: normal; }

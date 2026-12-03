@@ -11,7 +11,12 @@
 </script>
 <style>
   html, body { margin: 0; height: 100%; overflow: hidden; background: #4f8a35; font-family: Nunito, system-ui, sans-serif; }
+  @view-transition { navigation: auto; } /* the dashboard and the games cross-fade into each other */
   canvas { display: block; touch-action: none; }
+  iframe.game { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; z-index: 20; background: transparent; color-scheme: normal; opacity: 0; pointer-events: none; }
+  iframe.game.on { opacity: 1; pointer-events: auto; }
+  body.playing .ui, body.playing .mode, body.playing .credit { opacity: 0; pointer-events: none; }
+  .ui, .mode, .credit { transition: opacity .4s; }
   .ui { position: fixed; left: 50%; bottom: 18px; translate: -50% 0; display: flex; align-items: center; gap: 12px; }
   .ui button { width: 46px; height: 46px; border-radius: 50%; border: 0; cursor: pointer; font-size: 20px; color: #5a3a22; background: rgba(255, 250, 240, .92); box-shadow: 0 4px 14px rgba(0, 0, 0, .3); }
   .ui button:disabled { opacity: .35; cursor: default; }
@@ -550,7 +555,99 @@ function go(to) {
   startTurn(to);
   animateTo(true);
 }
-function play(i) { const p = PAGES[i]; if (p.href) location.href = p.href; else if (p.go !== undefined) go(p.go); }
+// ---------- playing: the game opens right here in the forest ----------
+// Play: the notebook claps shut and shrinks away into the light, then the game (loaded in a see-through frame on top)
+// drops onto the rock. Our camera follows the game's camera, so the forest and the game move as one scene.
+// Back (the game's arrow or the browser's) reverses it: the game rises away, the book comes back down and opens.
+let game = null, closed = null;
+const home = { pos: new V3(), target: new V3(), fov: S.camera.fov };
+window.gameHost = {
+  ready(win) { if (game && !game.win) { game.win = win; dropIn(); } },
+  rock(half, floor) { if (game) { game.floor = floor; world.setRock(half); } },
+  night: () => night.on,
+  back: () => history.back(),
+};
+function play(i) { const p = PAGES[i]; if (p.href) openGame(p.href); else if (p.go !== undefined) go(p.go); }
+function openGame(href, push = true) {
+  if (game || closed) return;
+  if (push) history.pushState({ game: href }, '');
+  home.pos.copy(S.camera.position); home.target.copy(S.controls.target);
+  const frame = document.createElement('iframe');
+  frame.className = 'game';
+  frame.src = href;
+  document.body.append(frame);
+  document.body.classList.add('playing');
+  game = { frame, win: null, floor: 0, shut: false };
+  closeBook(() => { if (game) { game.shut = true; dropIn(); } });
+}
+function dropIn() {
+  if (!game?.shut || !game.win) return;
+  S.controls.enabled = false;
+  game.frame.classList.add('on');
+  game.win.gameEmbed.drop();
+  game.frame.contentWindow.focus();
+}
+function closeGame() {
+  if (!game || game.leaving) return;
+  game.leaving = true;
+  const finish = () => {
+    const from = S.camera.position.clone();
+    game.frame.remove(); game = null;
+    S.camera.fov = home.fov; S.camera.updateProjectionMatrix();
+    S.controls.target.copy(home.target);
+    world.setRock([7.4, 3.7]);
+    S.tween('camera', 0.8, (t) => S.camera.position.lerpVectors(from, home.pos, ease.inOut(t)), () => (S.controls.enabled = true));
+    document.body.classList.remove('playing');
+    openBook();
+  };
+  if (game.win?.gameEmbed && game.shut) game.win.gameEmbed.rise(finish); else finish();
+}
+addEventListener('popstate', (e) => { if (game) closeGame(); else if (e.state?.game) openGame(e.state.game, false); });
+// while a game is open, draw the forest from wherever the game's camera is (its floor sits on our rock's top)
+S.scene.onBeforeRender = () => {
+  const c = game?.frame.classList.contains('on') && game.win?.gameEmbed?.camera;
+  if (!c) return;
+  S.camera.position.copy(c.position).y += BASE - game.floor;
+  S.camera.quaternion.copy(c.quaternion);
+  if (S.camera.fov !== c.fov) { S.camera.fov = c.fov; S.camera.updateProjectionMatrix(); }
+  S.camera.updateMatrixWorld();
+};
+
+// the notebook folds shut, shrinks and spins up into the beam; openBook plays it backwards
+function closeBook(done) {
+  leaf.visible = false;
+  const book = new THREE.Group(), left = new THREE.Group(), hidden = [], parts = S.scene.children.filter((o) => o !== world.root && !o.isLight && o.visible);
+  book.position.set(0, TOP, 0); book.add(left);
+  S.scene.add(book);
+  for (const o of parts) {
+    const box = new THREE.Box3().setFromObject(o);
+    if (tabs.includes(o) || box.isEmpty() || box.max.y > TOP + 0.3) { o.visible = false; hidden.push(o); continue; } // the floating model, button and bookmarks vanish first
+    (box.getCenter(new V3()).x < -0.05 ? left : book).attach(o);
+  }
+  closed = { book, left, hidden };
+  if (REDUCED) { book.visible = false; done(); return; }
+  S.tween(left, 0.6, (t) => (left.rotation.z = -Math.PI * ease.inOut(t)), () => {
+    S.tween(book, 0.55, (t) => {
+      const k = t * t;
+      book.scale.setScalar(Math.max(0.001, 1 - k)); book.position.y = TOP + k * 4; book.rotation.y = k * 4;
+    }, () => { book.visible = false; done(); });
+  });
+}
+function openBook() {
+  const { book, left, hidden } = closed;
+  const restore = () => {
+    for (const o of [...left.children, ...book.children.filter((o) => o !== left)]) S.scene.attach(o);
+    S.scene.remove(book);
+    hidden.forEach((o) => (o.visible = true));
+    closed = null;
+  };
+  book.visible = true;
+  if (REDUCED) { left.rotation.z = 0; book.scale.setScalar(1); book.position.y = TOP; book.rotation.y = 0; restore(); return; }
+  S.tween(book, 0.6, (t) => {
+    const k = (1 - t) ** 2;
+    book.scale.setScalar(Math.max(0.001, 1 - k)); book.position.y = TOP + k * 4; book.rotation.y = k * 4;
+  }, () => S.tween(left, 0.6, (t) => (left.rotation.z = -Math.PI * (1 - ease.inOut(t))), restore));
+}
 
 // ---------- input ----------
 const ray = new THREE.Raycaster(), ndc = new THREE.Vector2(), plane = new THREE.Plane(new V3(0, 1, 0), -TOP), hitPt = new V3();

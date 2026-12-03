@@ -18,7 +18,7 @@ import { forestBackdrop } from '../book/world.js';
 
 const N = 4, GAP = 1.15, LEVEL = 1.5;
 const S = createScene({ camera: [7, 9, 10], target: [0, 2.2, 0], minDistance: 8, maxDistance: 26 });
-forestBackdrop(S, [3.8, 3.8]); // the tower stands on the mossy rock in the dashboard's forest
+forestBackdrop(S, [3.8, 3.8], { floor: -0.35 }); // the tower stands on the mossy rock in the dashboard's forest
 const COLORS = [0xe04848, 0x3d8bff];
 
 // ---------- rules: 64 cells, i = x + 4z + 16y, four in a row along any of the 76 lines ----------
@@ -72,6 +72,10 @@ for (let y = 0; y < N; y++) {
   plate.renderOrder = 1;
   S.scene.add(plate);
 }
+// a wooden base, so the bottom level stands clear of whatever it rests on
+const base = new THREE.Mesh(new RoundedBoxGeometry(N * GAP + 0.9, 0.3, N * GAP + 0.9, 3, 0.08), new THREE.MeshStandardMaterial({ color: 0x6b4a2e, roughness: 0.6 }));
+base.position.y = -0.2; base.castShadow = base.receiveShadow = true;
+S.scene.add(base);
 for (const [x, z] of [[-1, -1], [-1, 1], [1, -1], [1, 1]]) {
   const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, (N - 1) * LEVEL + 0.4), rods);
   rod.position.set(x * (N * GAP / 2 + 0.1), (N - 1) * LEVEL / 2, z * (N * GAP / 2 + 0.1));

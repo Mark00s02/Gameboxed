@@ -75,7 +75,9 @@ export function createScene({ camera: camPos, target, minDistance = 6, maxDistan
   }
   const onHover = (fn) => canvas.addEventListener('pointermove', fn);
 
-  return { THREE, scene, camera, controls, renderer, canvas, tween, onFrame: (f) => frame.push(f), pick, onClick, onHover };
+  const S = { THREE, scene, camera, controls, renderer, canvas, tween, onFrame: (f) => frame.push(f), pick, onClick, onHover };
+  embed(S);
+  return S;
 }
 
 export const ease = {
@@ -440,4 +442,44 @@ export function toast(text) {
   el.className = 'toast'; el.textContent = text; el.setAttribute('role', 'status');
   document.body.append(el);
   setTimeout(() => el.remove(), 3500);
+}
+
+// ---------- inside the dashboard ----------
+// index.html opens a game in a see-through frame over its own forest. The game drops onto the rock where the notebook was,
+// the dashboard's camera follows this page's camera so the two look like one scene, and going back makes the game rise away.
+export const host = (() => { try { return window.parent !== window && window.parent.gameHost; } catch { return null; } })() || null;
+export function embed(S) {
+  if (!host || S.scene.userData.stage) return;
+  document.documentElement.classList.add('embed');
+  const { scene } = S, stage = new THREE.Group(), remove = scene.remove.bind(scene);
+  scene.add(stage);
+  scene.userData.stage = stage;
+  scene.add = (...o) => (stage.add(...o), scene); // everything the game adds from now on rides on the stage
+  scene.remove = (...o) => (stage.remove(...o), remove(...o));
+  stage.visible = false; stage.position.y = 9;
+  if (host.night()) { // the dashboard is at night: dim the game's lights to match
+    scene.children.forEach((o) => o.isDirectionalLight && (o.intensity *= 0.3));
+    scene.environmentIntensity *= 0.35;
+  }
+  let anim = null;
+  const fall = (x) => (x < 0.7 ? (x / 0.7) ** 2 : 1 - Math.sin(((x - 0.7) / 0.3) * Math.PI) * 0.08); // falls, then a little bounce
+  S.onFrame((dt) => {
+    if (!anim) return;
+    anim.t = Math.min(1, anim.t + dt / anim.dur);
+    const k = anim.down ? fall(anim.t) : ease.inOut(anim.t);
+    stage.position.y = anim.from + (anim.to - anim.from) * k;
+    stage.rotation.y = (anim.down ? 1 - anim.t : anim.t) * 0.6;
+    if (anim.t === 1) { const done = anim.done; anim = null; done?.(); }
+  });
+  // the game's own "All games" links go back through the dashboard
+  addEventListener('click', (e) => {
+    const a = e.target.closest?.('a[href]');
+    if (a && new URL(a.href).pathname.replace(/index\.html$/, '') === new URL('./', parent.location.href).pathname) { e.preventDefault(); host.back(); }
+  }, true);
+  window.gameEmbed = {
+    camera: S.camera,
+    drop: () => { stage.visible = true; anim = { from: 9, to: 0, t: 0, dur: 1.1, down: true }; },
+    rise: (done) => { anim = { from: stage.position.y, to: 9, t: 0, dur: 0.8, done }; },
+  };
+  host.ready(window);
 }

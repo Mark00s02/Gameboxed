@@ -2,7 +2,7 @@
 // from above, and wildlife. By day bunnies hop and butterflies and bees fly; at night owls and fireflies take over.
 import * as THREE from 'three';
 import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
-import { loadModel, fitModel } from '../games/common.js';
+import { loadModel, fitModel, host, embed } from '../games/common.js';
 
 const V3 = THREE.Vector3;
 const rand = ((s) => () => ((s = (s * 1664525 + 1013904223) >>> 0) / 2 ** 32))(7); // seeded: the same forest every visit
@@ -335,12 +335,17 @@ export function createWorld(S, { rockTop, half: [hx, hz], y = 0 }) {
     critters.night.forEach((c) => (c.obj.visible = on));
     flies.visible = on;
   }
-  return { setNight };
+  // the rock grows or shrinks to fit whatever stands on it
+  const rockAim = new V3(1, 1, 1);
+  S.onFrame((dt) => rock.scale.lerp(rockAim, Math.min(1, dt * 4)));
+  const setRock = ([x, z]) => rockAim.set(x / hx, 1, z / hz);
+  return { setNight, root, setRock };
 }
 
 // A game's backdrop: the dashboard's forest, sunk so the rock's flat top is at y = floor, where the game stands.
 // Day or night follows the dashboard's last setting.
 export function forestBackdrop(S, half, { rockTop = 1.2, floor = 0 } = {}) {
+  if (host) { embed(S); host.rock(half, floor); return { setNight() {} }; } // inside the dashboard: its forest is already there
   S.scene.remove(S.scene.children.find((o) => o.material?.isShadowMaterial)); // the forest floor catches the shadows
   const world = createWorld(S, { rockTop, half, y: floor - rockTop });
   const saved = localStorage.getItem('book-night');
