@@ -42,7 +42,7 @@ forestBackdrop(S, [5, 5]);
 
 // ---------- rules: the host brings out two roosters, everyone bets play points, the host starts the fight ----------
 // The round's seed decides both birds and the winner, so every screen sees the same fight. Points are play money only.
-const MAX = 60, BOTS = 3, START = 100, FIGHT_MS = 9000;
+const MAX = 60, BOTS = 3, START = 100, FIGHT_MS = 15000;
 const NAMES = Array.from({ length: MAX }, (_, s) => `Player ${s + 1}`); // createMatch adds online nicknames to these
 const BIRDS = ['Thunder', 'Blaze', 'Pepper', 'Diablo', 'Kidlat', 'Bagyo', 'Rusty', 'Ace', 'Shadow', 'Goldie', 'Hurricane', 'Bruno', 'Captain', 'Rocket', 'Sultan', 'Maverick', 'Tornado', 'Lucky'];
 const SIDES = ['Red', 'Blue'];
@@ -52,7 +52,8 @@ const seated = () => mySeat() !== null && mySeat() !== undefined;
 const seats = () => (match?.mode() === 'ai' ? 1 + BOTS : Math.max(1, match?.present().length || 1));
 const nameOf = (s) => (match?.mode() === 'ai' ? (s ? `Computer ${s}` : 'You') : NAMES[s]);
 const ptsOf = (s) => pts[s] ?? START;
-const fighting = () => phase === 'fight' && performance.now() - fightStart < FIGHT_MS;
+const fightLen = () => (script.length ? (script.at(-1).at + script.at(-1).dur) * 1000 + 700 : FIGHT_MS); // a beat after the last blow
+const fighting = () => phase === 'fight' && performance.now() - fightStart < fightLen();
 const shown = (s) => (fighting() ? shownPts[s] ?? START : ptsOf(s)); // points don't move until the fight is over
 
 function newRound(sd) {
@@ -89,7 +90,7 @@ function apply(mv, s = 0) {
       const pay = Math.round(b.amount * odds[winner]);
       pts[k] = ptsOf(+k) + pay; wins[k] = (wins[k] || 0) + 1; best[k] = Math.max(best[k] || 0, pay - b.amount);
     }
-    phase = 'fight'; fightStart = performance.now(); feathersDone = 0; told = false;
+    phase = 'fight'; fightStart = performance.now(); script = fightScript(); told = false;
     return true;
   }
   if (mv?.end) {
@@ -177,37 +178,133 @@ function placeBirds() {
     f.bird.group.visible = phase !== 'lobby';
   });
 }
-const act = (f, name, opts) => { if (f.anim !== name) { f.anim = name; f.bird.play(name, opts); } }; // switch clips only when it changes
-// the fight, all from the clock: walk in, five clashes in the air, the loser goes down, the winner crows
-let feathersDone = 0, told = false;
+const act = (f, name, opts) => { if (f.bird && f.anim !== name) { f.anim = name; f.bird.play(name, opts); } }; // switch clips only when it changes (the models may still be loading)
+// ---------- the fight ----------
+// A script of exchanges built from the round's seed, so every screen plays the same fight. The eventual winner lands
+// more of the blows as it goes on, and finishes with a flying kick.
+let script = [], told = false;
+const SAND = 0xd8c08a, FEATHERS = [0x7a3a1c, 0x1d2b22, 0xd9a441, 0x3a1a10];
+function fightScript() {
+  const rnd = seeded(seed ^ 0x5eed), loser = 1 - winner, out = [{ type: 'stare', dur: 1.7 }];
+  let t = 1.7, last = 'stare';
+  while (t < 11.4) {
+    const late = t / 11.4, who = rnd() < 0.45 + late * 0.35 ? winner : loser; // the winner takes over
+    let type = out.length === 1 ? 'clash' : ['circle', 'clash', 'kick', 'flurry', 'chase', 'kick'][Math.floor(rnd() * 6)];
+    if (type === last && type !== 'kick') type = 'circle' === type ? 'flurry' : 'circle';
+    const dur = { circle: 1.3 + rnd() * 0.6, clash: 1.05, kick: 0.95, flurry: 1.3, chase: 1.5 }[type];
+    out.push({ type, dur, by: who, spin: rnd() < 0.5 ? 1 : -1 });
+    t += dur; last = type;
+  }
+  out.push({ type: 'finish', dur: 1.8, by: winner });
+  let at = 0;
+  for (const seg of out) { seg.at = at; at += seg.dur; }
+  return out;
+}
+// the pit's shared frame: the two birds stand on a line through (cx, cz) at angle th, d apart, facing each other
+const ring = { cx: 0, cz: 0, th: 0, d: 4.8 };
+const pose = [0, 1].map(() => ({ fwd: 0, y: 0, pitch: 0, roll: 0 })); // per bird: lunge forward, height, nose up/down, wobble
+let fxDone = new Set();
+const once = (key, fn) => { if (!fxDone.has(key)) { fxDone.add(key); fn(); } };
+const lerp = (a, b, k) => a + (b - a) * k;
+const arc = (u) => Math.sin(Math.PI * Math.min(1, Math.max(0, u))); // 0 -> 1 -> 0
+function hit(at, big) { // feathers off the one who got hit, and a puff of sand
+  for (const c of FEATHERS) burst(S, at.clone().setY(at.y + 0.9), { color: c, count: big ? 14 : 7, speed: big ? 4.5 : 3, size: 0.06, gravity: 3, life: 1.4 });
+}
+const dust = (at) => burst(S, at.clone().setY(0.1), { color: SAND, count: 16, speed: 2, size: 0.09, gravity: 2, life: 0.8 });
+function where(k) { // a bird's spot in the pit
+  const s = k ? 1 : -1, dx = Math.cos(ring.th), dz = Math.sin(ring.th);
+  return new V3(ring.cx + s * dx * ring.d / 2, 0, ring.cz + s * dz * ring.d / 2);
+}
+function stepFight(now, dt) {
+  const t = (now - fightStart) / 1000, i = script.findIndex((g) => t < g.at + g.dur), g = script[i];
+  const P = pose, ease2 = (k) => Math.min(1, dt * k);
+  for (const p of P) { p.fwd = lerp(p.fwd, 0, ease2(6)); p.pitch = lerp(p.pitch, -0.12, ease2(5)); p.roll = lerp(p.roll, 0, ease2(4)); p.y = 0; } // settle back unless a move says otherwise
+  ring.cx = lerp(ring.cx, 0, ease2(0.3)); ring.cz = lerp(ring.cz, 0, ease2(0.3)); // drift back toward the middle of the pit
+  if (!g) { // it's over: the loser is down, the winner crows
+    P[1 - winner].fwd = -0.8; ring.d = 1.7; // knocked clear; its own Dying animation lays it on its side
+    fighters.forEach((f, k) => act(f, k === winner ? 'Screaming' : 'Dying', { loop: k === winner, fade: 0.15 }));
+    return;
+  }
+  const u = (t - g.at) / g.dur, A = g.by, D = 1 - (g.by ?? 0), key = i + ':';
+  g.d0 ??= ring.d; // how far apart they were when this exchange began, so spacing follows the clock, not the frame rate
+  const mid = () => where(0).add(where(1)).multiplyScalar(0.5);
+  switch (g.type) {
+    case 'stare': // walk in, crouch, sway: sizing each other up
+      ring.d = lerp(g.d0, 1.7, ease.inOut(Math.min(1, u / 0.6))); ring.th += Math.sin(t * 3) * dt * 0.25;
+      fighters.forEach((f) => act(f, u < 0.45 ? 'Walking' : 'Pecking.001', { speed: u < 0.45 ? 1.6 : 0.7 }));
+      P.forEach((p) => (p.pitch = -0.3));
+      break;
+    case 'circle': // circling, never taking their eyes off each other
+      ring.th += g.spin * dt * 1.7; ring.d = lerp(g.d0, 1.5, ease.inOut(Math.min(1, u * 3))) + Math.sin(u * Math.PI * 2) * 0.25;
+      fighters.forEach((f) => act(f, 'Walking', { speed: 1.4 }));
+      P.forEach((p) => (p.pitch = -0.25));
+      break;
+    case 'clash': { // both leap feet-first, collide in the air, bounce apart
+      const j = arc(u);
+      ring.d = u < 0.5 ? lerp(1.6, 0.45, ease.inOut(u * 2)) : lerp(0.45, 1.7, ease.out((u - 0.5) * 2));
+      P.forEach((p) => { p.y = j * 1.05; p.pitch = 0.75 * j; });
+      fighters.forEach((f) => act(f, 'Screaming', { speed: 1.6 }));
+      if (u > 0.48) once(key + 'hit', () => hit(mid(), true));
+      if (u > 0.93) once(key + 'land', () => { dust(where(0)); dust(where(1)); });
+      break;
+    }
+    case 'kick': { // one flies at the other, spurs first; the other ducks and is knocked back
+      const j = arc(u / 0.75);
+      P[A].y = j * 1.15; P[A].pitch = 0.85 * j; P[A].fwd = Math.sin(Math.PI * Math.min(1, u / 0.75)) * 0.75;
+      act(fighters[A], 'Screaming', { speed: 1.5 }); act(fighters[D], u < 0.4 ? 'Pecking.001' : 'Walking', { speed: 2 });
+      if (u < 0.4) P[D].pitch = -0.45; // ducking
+      else { const k = ease.out(Math.min(1, (u - 0.4) / 0.4)); P[D].fwd = -0.7 * k; P[D].roll = Math.sin((u - 0.4) * 18) * 0.25 * (1 - u); P[D].pitch = 0.2; }
+      if (u > 0.4) once(key + 'hit', () => hit(where(D), true));
+      if (u > 0.78) once(key + 'land', () => dust(where(A)));
+      break;
+    }
+    case 'flurry': { // toe to toe, jabbing at each other's heads; the one taking more is pushed back
+      ring.d = lerp(g.d0, 0.85, ease.inOut(Math.min(1, u * 4)));
+      fighters.forEach((f) => act(f, 'Pecking.001', { speed: 2.6 }));
+      [A, D].forEach((k, n) => { P[k].fwd = Math.max(0, Math.sin(u * Math.PI * 7 + n * 1.6)) * (k === A ? 0.32 : 0.18); P[k].pitch = -0.35; });
+      const away = where(D).sub(where(A)).normalize();
+      ring.cx += away.x * dt * 0.35; ring.cz += away.z * dt * 0.35;
+      for (const m of [0.25, 0.55, 0.85]) if (u > m) once(key + m, () => hit(where(D), false));
+      break;
+    }
+    case 'chase': { // a charge: one rushes in, the other backs off around the pit, then a leaping strike
+      ring.th += g.spin * dt * 2.6; ring.d = u < 0.7 ? lerp(g.d0, 1.0, ease.inOut(Math.min(1, u * 3))) : lerp(1.0, 0.7, (u - 0.7) / 0.3);
+      fighters.forEach((f) => act(f, 'Walking', { speed: 2.8 }));
+      P[A].pitch = -0.35; P[D].pitch = -0.1;
+      if (u > 0.7) { const j = arc((u - 0.7) / 0.3); P[A].y = j * 0.6; P[A].pitch = 0.6 * j; P[A].fwd = j * 0.4; }
+      if (u > 0.82) once(key + 'hit', () => hit(where(D), false));
+      break;
+    }
+    case 'finish': { // the deciding blow: a big flying kick, and the loser goes down
+      ring.d = lerp(g.d0, 1.7, ease.inOut(Math.min(1, u / 0.3)));
+      if (u < 0.3) { P.forEach((p) => (p.pitch = -0.35)); fighters.forEach((f) => act(f, 'Pecking.001', { speed: 1 })); break; }
+      const v = (u - 0.3) / 0.7, j = arc(v / 0.6);
+      P[A].y = j * 1.4; P[A].pitch = 0.9 * j; P[A].fwd = Math.sin(Math.PI * Math.min(1, v / 0.6)) * 0.9;
+      act(fighters[A], 'Screaming', { speed: 1.4 });
+      if (v > 0.3) { act(fighters[D], 'Dying', { loop: false, fade: 0.1 }); const k = ease.out(Math.min(1, (v - 0.3) / 0.5)); P[D].fwd = -0.8 * k; }
+      if (v > 0.3) once(key + 'hit', () => hit(where(D), true));
+      if (v > 0.62) once(key + 'land', () => { dust(where(A)); dust(where(D)); });
+      break;
+    }
+  }
+}
 S.onFrame((dt) => {
   const now = performance.now();
+  if (phase === 'fight' || phase === 'done') stepFight(now, dt);
+  else { // in their corners: idling and pecking at the sand while you bet
+    Object.assign(ring, { cx: 0, cz: 0, th: 0, d: 4.8 });
+    pose.forEach((p) => Object.assign(p, { fwd: 0, y: 0, pitch: 0, roll: 0 }));
+    fxDone = new Set();
+    if (phase === 'bet') fighters.forEach((f, k) => act(f, Math.sin(now / 2600 + k * 2) > 0.4 ? 'Pecking.001' : 'Idle1'));
+  }
   fighters.forEach((f, k) => {
     if (!f.bird) return;
     f.bird.update(dt);
-    const { group } = f.bird, dir = k ? -1 : 1; // red faces right, blue faces left
-    group.rotation.set(0, k ? Math.PI : 0, 0);
-    let x = -dir * 2.4, y = 0, lean = 0;
-    if (phase === 'fight' || phase === 'done') {
-      const t = Math.min(1, (now - fightStart) / FIGHT_MS);
-      if (t < 0.12) { x = -dir * (2.4 - 0.8 * ease.inOut(t / 0.12)); act(f, 'Walking', { speed: 1.6 }); }
-      else if (t < 0.82) {
-        const c = ((t - 0.12) / 0.7) * 5, ph = c % 1; // five clashes: leap, strike, drop back
-        const hop = Math.sin(Math.PI * Math.min(1, ph / 0.6));
-        x = -dir * (1.6 - 1.0 * hop); y = hop * 0.8; lean = -hop * 0.35;
-        act(f, 'Pecking.001', { speed: 1.8 });
-        if (ph > 0.3 && feathersDone < Math.floor(c) + 1 && k === 1) {
-          feathersDone = Math.floor(c) + 1;
-          for (const col of [0x7a3a1c, 0x1d2b22, 0xd9a441]) burst(S, new V3(0, 1.4, 0), { color: col, count: 10, speed: 3, size: 0.07, gravity: 4 });
-        }
-      } else {
-        x = -dir * 1.6;
-        act(f, k === winner ? 'Screaming' : 'Dying', { loop: k === winner, fade: 0.15 }); // the loser goes down, the winner crows
-      }
-    } else if (phase === 'bet') act(f, Math.sin(now / 2600 + k * 2) > 0.4 ? 'Pecking.001' : 'Idle1'); // pecking at the sand while you bet
-    group.position.set(x, y, 0);
-    group.rotation.z = dir * lean; // leaning into the strike
-    f.label.position.set(x, phase === 'bet' ? 3.1 : 3.4, 0);
+    const { group } = f.bird, p = pose[k], at = where(k), other = where(1 - k), dir = other.clone().sub(at).setY(0).normalize();
+    group.rotation.order = 'YZX'; // turn to face, then tip nose up/down, then wobble
+    group.rotation.set(p.roll * (k ? -1 : 1), Math.atan2(-dir.z, dir.x), p.pitch);
+    group.position.copy(at).addScaledVector(dir, p.fwd).setY(p.y);
+    f.label.position.set(k ? 2.3 : -2.3, 3.2, -0.4); // over each corner, so they don't pile up when the birds close in
     f.label.visible = phase === 'bet' || phase === 'fight' || phase === 'done';
   });
   if (phase === 'fight' && !fighting()) { phase = 'done'; refresh(); }
@@ -305,7 +402,7 @@ function refresh() {
 }
 setInterval(refresh, 300);
 refresh();
-window.cf = { S, state: () => ({ phase, round, birds, odds, winner, bets, pts, wins, best }), match, rules, next: hostNext }; // for testing in the console
+window.cf = { S, state: () => ({ phase, round, birds, odds, winner, bets, pts, wins, best, pose, ring, anims: fighters.map((f) => f.anim), t: (performance.now() - fightStart) / 1000, len: fightLen() }), match, rules, next: hostNext }; // for testing in the console
 </script>
 </body>
 </html>
