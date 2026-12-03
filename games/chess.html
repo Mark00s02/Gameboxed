@@ -18,9 +18,11 @@ import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js';
 import { Chess } from 'https://unpkg.com/chess.js@1.4.0/dist/esm/chess.js';
 import { createScene, createMatch, ease } from './common.js';
+import { forestBackdrop } from '../book/world.js';
 
 const SCALE = 16, SQ = 0.0625; // the model is in metres; scaled up so one square is one unit
 const S = createScene({ camera: [0, 9, -10], target: [0, 0, 0], minDistance: 6, maxDistance: 24 });
+forestBackdrop(S, [7.4, 7.4]); // the board rests on the mossy rock in the dashboard's forest
 const NAMES = ['White', 'Black'];
 const game = new Chess();
 

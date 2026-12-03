@@ -9,7 +9,7 @@
   canvas { display: block; touch-action: none; }
   #back { position: fixed; top: 14px; left: 16px; z-index: 1; color: #9fb6e0; text-decoration: none; font-size: 14px; }
   #back:hover { text-decoration: underline; }
-  #hint { position: fixed; top: 18px; width: 100%; text-align: center; opacity: .6; font-size: 14px; pointer-events: none; }
+  #hint { position: fixed; top: 18px; width: 100%; text-align: center; opacity: .9; font-size: 14px; pointer-events: none; text-shadow: 0 1px 3px #000, 0 0 8px #000; }
   #ui { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); display: flex; gap: 8px; align-items: center; background: rgba(20,22,28,.72); backdrop-filter: blur(8px); padding: 8px; border-radius: 14px; }
   button { font: inherit; color: inherit; background: #2c313c; border: 0; border-radius: 9px; padding: 9px 16px; cursor: pointer; }
   button:hover { background: #3a4150; }
@@ -41,6 +41,7 @@ import * as THREE from 'three';
 import { TrackballControls } from 'three/addons/controls/TrackballControls.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { forestBackdrop } from './book/world.js';
 
 const V3 = THREE.Vector3, Q = Math.PI / 2, $ = (id) => document.getElementById(id);
 
@@ -68,6 +69,8 @@ function resize() {
 }
 addEventListener('resize', resize);
 resize();
+const frames = []; // the forest's animals and fireflies
+forestBackdrop({ scene, camera, onFrame: (f) => frames.push(f) }, [3.2, 3.2], { floor: -2.6 }); // the cube floats above the mossy rock in the dashboard's forest
 
 // ---------- the cube: 27 cubies, each with stickers on its outside faces ----------
 const AX = [new V3(1, 0, 0), new V3(0, 1, 0), new V3(0, 0, 1)];
@@ -347,6 +350,7 @@ const clock = new THREE.Clock();
 renderer.setAnimationLoop(() => {
   const dt = Math.min(clock.getDelta(), 0.05);
   stepTurn(dt);
+  for (const f of frames) f(dt);
   controls.update();
   if (startedAt !== null) updateUI();
   renderer.render(scene, camera);

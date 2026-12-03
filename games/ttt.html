@@ -14,9 +14,11 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { createScene, createMatch, ease } from './common.js';
+import { forestBackdrop } from '../book/world.js';
 
 const N = 4, GAP = 1.15, LEVEL = 1.5;
 const S = createScene({ camera: [7, 9, 10], target: [0, 2.2, 0], minDistance: 8, maxDistance: 26 });
+forestBackdrop(S, [3.8, 3.8]); // the tower stands on the mossy rock in the dashboard's forest
 const COLORS = [0xe04848, 0x3d8bff];
 
 // ---------- rules: 64 cells, i = x + 4z + 16y, four in a row along any of the 76 lines ----------
@@ -60,8 +62,8 @@ function aiMove() {
 }
 
 // ---------- the 3D board: four glass levels ----------
-const glass = new THREE.MeshPhysicalMaterial({ color: 0x9fc3ff, transparent: true, opacity: 0.18, roughness: 0.1, metalness: 0, depthWrite: false });
-const tileMat = new THREE.MeshStandardMaterial({ color: 0xffffff, transparent: true, opacity: 0.08, depthWrite: false });
+const glass = new THREE.MeshPhysicalMaterial({ color: 0x3f7fd8, transparent: true, opacity: 0.32, roughness: 0.1, metalness: 0, depthWrite: false });
+const tileMat = new THREE.MeshStandardMaterial({ color: 0x1d3c6e, transparent: true, opacity: 0.22, depthWrite: false });
 const hoverMat = new THREE.MeshStandardMaterial({ color: 0xffffff, transparent: true, opacity: 0.35, depthWrite: false });
 const rods = new THREE.MeshStandardMaterial({ color: 0x8890a0, metalness: 0.8, roughness: 0.3 });
 for (let y = 0; y < N; y++) {

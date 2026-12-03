@@ -11,14 +11,16 @@ const lerp = THREE.MathUtils.lerp;
 const flat = (color, extra = {}) => new THREE.MeshStandardMaterial({ color, roughness: 0.8, flatShading: true, ...extra });
 const nz = (x, y, z) => Math.sin(x * 1.9 + y * 0.7) * Math.cos(z * 2.3 - x * 0.4) * 0.5 + Math.sin(y * 3.1 + z * 1.3 + x) * 0.25;
 
-export function createWorld(S, { rockTop, half: [hx, hz] }) {
+export function createWorld(S, { rockTop, half: [hx, hz], y = 0 }) {
   const { scene } = S;
+  const root = new THREE.Group(); root.position.y = y; scene.add(root); // y lowers the whole forest, so a game's floor can be the rock's top
+  const sx = hx / 7.4, sz = hz / 3.7; // spots around the rock were laid out for the notebook's rock: scale them to this one
   const night = { on: false };
   const inRock = (x, z, m = 0) => (x / (hx + m)) ** 2 + (z / (hz + m)) ** 2 < 1;
 
   // ---------- sky, light ----------
   const hemi = new THREE.HemisphereLight(0xcfe8ff, 0x3a5a2a, 0.6);
-  scene.add(hemi);
+  root.add(hemi);
   const sun = scene.children.find((o) => o.isDirectionalLight);
   sun.shadow.camera.left = sun.shadow.camera.bottom = -22; sun.shadow.camera.right = sun.shadow.camera.top = 22;
   sun.shadow.camera.far = 60; sun.position.set(10, 22, 8); sun.shadow.camera.updateProjectionMatrix();
@@ -35,7 +37,7 @@ export function createWorld(S, { rockTop, half: [hx, hz] }) {
   groundGeo.setAttribute('color', new THREE.Float32BufferAttribute(gc, 3));
   const ground = new THREE.Mesh(groundGeo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1 }));
   ground.receiveShadow = true;
-  scene.add(ground);
+  root.add(ground);
 
   // ---------- the rock the book rests on: a lumpy boulder with a flat, mossy top ----------
   const rockGeo = new THREE.IcosahedronGeometry(1, 4), rp = rockGeo.attributes.position, v = new V3(), rc = [];
@@ -54,11 +56,11 @@ export function createWorld(S, { rockTop, half: [hx, hz] }) {
   const rock = new THREE.Mesh(mergeVertices(rockGeo.deleteAttribute('normal'), 1e-3), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9 })); // smooth shading, like the kit's rocks
   rock.geometry.computeVertexNormals();
   rock.castShadow = rock.receiveShadow = true;
-  scene.add(rock);
+  root.add(rock);
 
   // ---------- Quaternius Stylized Nature MegaKit: trees, bushes, ferns, flowers, mushrooms, rocks ----------
-  const place = (name, size, x, z, ry = rand() * 6.28, y = 0) => loadModel(`assets/megakit/${name}.gltf`).then((m) => {
-    const o = fitModel(m, size, 'y'); o.position.set(x, y, z); o.rotation.y = ry; scene.add(o); return o;
+  const place = (name, size, x, z, ry = rand() * 6.28, y = 0) => loadModel(new URL(`../assets/megakit/${name}.gltf`, import.meta.url).href).then((m) => {
+    const o = fitModel(m, size, 'y'); o.position.set(x, y, z); o.rotation.y = ry; root.add(o); return o;
   });
   const TREES = [['CommonTree_1', 9], ['CommonTree_2', 9], ['CommonTree_3', 8], ['CommonTree_4', 9], ['CommonTree_5', 10], ['Pine_1', 11], ['Pine_2', 10],
     ['Pine_3', 12], ['Pine_4', 10], ['Pine_5', 11]]; // the twisted trees in the kit have red autumn leaves, so they're left out
@@ -84,17 +86,17 @@ export function createWorld(S, { rockTop, half: [hx, hz] }) {
     perchRocks.push(new V3(x, 1.05, z));
   }
   for (const [x, z, s] of [[-7.6, 2.4, 1.6], [8.1, -0.8, 1.9], [4.5, 4.1, 1.3], [-3.5, -4.0, 1.5], [6.0, -3.6, 1.4], [-8.2, -1.2, 1.2]]) { // boulders leaning on the big rock
-    place(pick(['Rock_Medium_1', 'Rock_Medium_2', 'Rock_Medium_3']), s, x, z, undefined, -0.2);
+    place(pick(['Rock_Medium_1', 'Rock_Medium_2', 'Rock_Medium_3']), s, x * sx, z * sz, undefined, -0.2);
   }
   for (const [x, z, n] of [[-7.4, 1.6, 'Mushroom_Laetiporus'], [7.5, -1.2, 'Mushroom_Common'], [6.9, 2.4, 'Fern_1'], [-7.2, -2.0, 'Grass_Wispy_Tall'], [0.5, 3.75, 'Clover_1']]) {
-    place(n, 0.45, x, z, undefined, rockTop - 0.15); // growing on the rock's rim
+    place(n, 0.45, x * sx, z * sz, undefined, rockTop - 0.15); // growing on the rock's rim
   }
 
   // ---------- the beam of light from above ----------
   const BEAM_H = 16, ANGLE = 0.33, spot = new THREE.SpotLight(0xfff0c8, 10, 40, ANGLE, 0.7, 1);
   spot.position.set(0, rockTop + BEAM_H, 0.4); spot.target.position.set(0, rockTop, 0.4);
   spot.castShadow = true; spot.shadow.mapSize.set(1024, 1024); spot.shadow.bias = -0.0004;
-  scene.add(spot, spot.target);
+  root.add(spot, spot.target);
   const beamGeo = new THREE.CylinderGeometry(0.3, Math.tan(ANGLE) * BEAM_H, BEAM_H, 48, 1, true);
   const beamMat = new THREE.ShaderMaterial({
     transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
@@ -111,7 +113,7 @@ export function createWorld(S, { rockTop, half: [hx, hz] }) {
   });
   const beam = new THREE.Mesh(beamGeo, beamMat);
   beam.position.set(0, rockTop + BEAM_H / 2, 0.4);
-  scene.add(beam);
+  root.add(beam);
 
   const glowTex = (() => {
     const cv = document.createElement('canvas'); cv.width = cv.height = 64;
@@ -126,7 +128,7 @@ export function createWorld(S, { rockTop, half: [hx, hz] }) {
     geo.setAttribute('color', new THREE.Float32BufferAttribute(new Float32Array(n * 3), 3));
     const pts = new THREE.Points(geo, new THREE.PointsMaterial({ map: glowTex, size, vertexColors: true, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, color }));
     pts.frustumCulled = false;
-    scene.add(pts);
+    root.add(pts);
     return pts;
   };
   const motes = sparkles(90, 0.12, 0xfff2c0), moteSeed = [...Array(90)].map(() => [rand(), rand(), rand(), rand()]);
@@ -156,7 +158,7 @@ export function createWorld(S, { rockTop, half: [hx, hz] }) {
     g.add(body, head, tail);
     g.traverse((o) => { if (o.isMesh) o.castShadow = true; });
     g.position.copy(groundSpot(6, 14)); g.rotation.y = rand() * 6.28;
-    scene.add(g);
+    root.add(g);
     const st = { wait: rand() * 3, hops: 0, from: new V3(), to: new V3(), t: 0, yaw: g.rotation.y };
     return {
       obj: g,
@@ -198,7 +200,7 @@ export function createWorld(S, { rockTop, half: [hx, hz] }) {
     const wingGeo = new THREE.PlaneGeometry(size, size).translate(size / 2, 0, 0).rotateX(-Math.PI / 2);
     L.add(new THREE.Mesh(wingGeo, wings)); Rw.add(new THREE.Mesh(wingGeo, wings)); Rw.scale.x = -1;
     g.add(body, L, Rw);
-    scene.add(g);
+    root.add(g);
     const ph = rand() * 100, f = [0.3 + rand() * 0.3, 0.2 + rand() * 0.3, 0.25 + rand() * 0.3], prev = new V3();
     return {
       obj: g,
@@ -228,7 +230,7 @@ export function createWorld(S, { rockTop, half: [hx, hz] }) {
   }
 
   // owls: perch on boulders and on the rock, turn their heads, blink, and fly from perch to perch
-  const perches = [...perchRocks, new V3(-6.6, rockTop, 1.0), new V3(6.7, rockTop, 0.9), new V3(-6.5, rockTop, -1.5)];
+  const perches = [...perchRocks, new V3(-6.6 * sx, rockTop, 1.0 * sz), new V3(6.7 * sx, rockTop, 0.9 * sz), new V3(-6.5 * sx, rockTop, -1.5 * sz)];
   function owl(feather) {
     const g = new THREE.Group(), m = flat(feather), belly = flat(0xe8d9b8), dark = flat(0x161616), beakM = flat(0xd9a441);
     const irisM = new THREE.MeshStandardMaterial({ color: 0xffb627, emissive: 0xffa000, emissiveIntensity: 0.9, flatShading: true });
@@ -255,7 +257,7 @@ export function createWorld(S, { rockTop, half: [hx, hz] }) {
     for (const s of [1, -1]) { const claw = new THREE.Mesh(new THREE.ConeGeometry(0.04, 0.08, 4), beakM); claw.position.set(s * 0.09, 0.03, 0.12); claw.rotation.x = Math.PI / 2; g.add(claw); }
     g.add(body, chest, head);
     g.traverse((o) => { if (o.isMesh) o.castShadow = true; });
-    scene.add(g);
+    root.add(g);
     let at = Math.floor(rand() * perches.length);
     g.position.copy(perches[at]);
     const st = { wait: 3 + rand() * 6, fly: null, blink: 2 };
@@ -334,4 +336,14 @@ export function createWorld(S, { rockTop, half: [hx, hz] }) {
     flies.visible = on;
   }
   return { setNight };
+}
+
+// A game's backdrop: the dashboard's forest, sunk so the rock's flat top is at y = floor, where the game stands.
+// Day or night follows the dashboard's last setting.
+export function forestBackdrop(S, half, { rockTop = 1.2, floor = 0 } = {}) {
+  S.scene.remove(S.scene.children.find((o) => o.material?.isShadowMaterial)); // the forest floor catches the shadows
+  const world = createWorld(S, { rockTop, half, y: floor - rockTop });
+  const saved = localStorage.getItem('book-night');
+  world.setNight(saved ? saved === '1' : matchMedia('(prefers-color-scheme: dark)').matches);
+  return world;
 }

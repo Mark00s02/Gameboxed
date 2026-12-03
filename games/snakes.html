@@ -15,19 +15,17 @@ import * as THREE from 'three';
 import { createScene, createMatch, ease, makeDie, rollDie, walk, burst, textTexture } from './common.js';
 
 const V3 = THREE.Vector3;
-const S = createScene({ camera: [0, 13, 11], target: [0, 0, 0.5], minDistance: 8, maxDistance: 28 });
+const S = createScene({ camera: [0, 9, 16.5], target: [0, 1.8, 0], minDistance: 8, maxDistance: 30 });
 const NAMES = ['Red', 'Blue', 'Green', 'Yellow'], COLORS = [0xe0453c, 0x3c7be0, 0x3cb371, 0xf2c230];
-const LADDERS = { 4: 25, 13: 46, 33: 49, 42: 63, 50: 69, 62: 81, 74: 92 };
-const SNAKES = { 27: 5, 40: 3, 43: 18, 54: 31, 66: 45, 76: 58, 89: 53, 99: 41 }; // head -> tail
+// each joins stones on neighbouring turns of the spiral (21 and 64 span two turns), so they lie along the hill
+const LADDERS = { 4: 38, 13: 45, 21: 75, 33: 61, 42: 68, 62: 83, 74: 91 };
+const SNAKES = { 40: 7, 54: 24, 64: 3, 66: 39, 76: 53, 89: 71, 95: 79, 99: 67 }; // head -> tail
 
 // ---------- rules ----------
 let players = 2, pos = [0, 0], turn = 0, winner = null, lastRoll = null, done = []; // done: who reached 100, in order
 const ORD = ['1st', '2nd', '3rd', '4th'];
-// square n (1..100) zig-zags up the board: row 0 is nearest you
-function square(n, y = 0.1) {
-  const row = Math.floor((n - 1) / 10), col = row % 2 ? 9 - (n - 1) % 10 : (n - 1) % 10;
-  return new V3(col - 4.5, y, 4.5 - row);
-}
+// square n (1..100): the top of its stone on the hill, plus y
+const square = (n, y = 0.1) => SPOTS[n - 1].clone().setY(SPOTS[n - 1].y + y);
 function apply(mv) {
   const r = mv?.roll;
   if (!Number.isInteger(r) || r < 1 || r > 6 || winner !== null) return false;
@@ -53,104 +51,175 @@ function reset(rejoin, n = 2) {
   pieces.forEach((pc, i) => { S.tween(pc, 0.01, () => pc.position.copy(startSpot(i))); pc.scale.setScalar(1); pc.visible = i < n; });
 }
 
-// ---------- the board: one painted texture on a wooden slab ----------
-const boardTex = textTexture((g, w) => {
-  const c = 100, o = 30; // 100px per square, a 30px wooden rim
-  g.fillStyle = '#7a4a24'; g.fillRect(0, 0, w, w);
-  g.translate(o, o);
-  for (let n = 1; n <= 100; n++) {
-    const row = Math.floor((n - 1) / 10), col = row % 2 ? 9 - (n - 1) % 10 : (n - 1) % 10, x = col * c, y = (9 - row) * c;
-    g.fillStyle = ['#f6e7c1', '#e9c98d', '#cfe8c3', '#f3c7b0'][(row + col) % 2 + (n % 7 === 0 ? 2 : 0)];
-    g.fillRect(x, y, c, c);
-    g.strokeStyle = 'rgba(80,50,20,.35)'; g.lineWidth = 2; g.strokeRect(x, y, c, c);
-    g.fillStyle = '#5a3b1c'; g.font = `bold ${c * 0.3}px system-ui`; g.fillText(n, x + c * 0.08, y + c * 0.34);
+// ---------- the hill: squares 1..99 are stepping stones spiralling up a grassy mound, 100 is the flag on the summit ----------
+const HILL_R = 6.9, HILL_H = 4.6, STONE = 0.42;
+const ground = (r) => HILL_H * (1 - (Math.hypot(r, 1) - 1) / (Math.hypot(HILL_R, 1) - 1)); // a cone with a rounded top
+const SPOTS = (() => { // stone tops along a spiral, one stone (1.0) apart and 1.1 between turns
+  const R0 = 6.0, b = 1.1 / (2 * Math.PI), out = [];
+  let th = 0;
+  for (let n = 1; n <= 99; n++) {
+    const r = R0 - b * th;
+    out.push(Object.assign(new V3(r * Math.sin(th), ground(Math.max(0, r - STONE)) + 0.06, r * Math.cos(th)), { th }));
+    th += 1 / Math.hypot(r, b);
   }
-  g.fillStyle = '#b8860b'; g.font = `bold ${c * 0.5}px system-ui`; g.fillText('★', 0.25 * c, 0.75 * c); // square 100
-}, 1060, 1060);
-const slab = new THREE.Mesh(new THREE.BoxGeometry(10.6, 0.4, 10.6), [
-  ...Array(2).fill(new THREE.MeshStandardMaterial({ color: 0x7a4a24, roughness: 0.7 })),
-  new THREE.MeshStandardMaterial({ map: boardTex, roughness: 0.8 }),
-  ...Array(3).fill(new THREE.MeshStandardMaterial({ color: 0x7a4a24, roughness: 0.7 })),
-]);
-slab.position.y = -0.2;
-slab.receiveShadow = true;
-S.scene.add(slab);
+  out.push(Object.assign(new V3(0, HILL_H + 0.25, 0), { th: 0 }));
+  return out;
+})();
+// the height of whatever is under a point: the hill or a stone
+const heightAt = (x, z) => SPOTS.reduce((y, s, i) => (Math.hypot(s.x - x, s.z - z) < (i === 99 ? 0.85 : STONE) + 0.05 ? Math.max(y, s.y) : y), ground(Math.hypot(x, z)));
 
-// ---------- ladders: two rails and rungs ----------
+const grass = textTexture((g, w) => {
+  g.fillStyle = '#5c9a43'; g.fillRect(0, 0, w, w);
+  for (let i = 0; i < 1400; i++) { g.fillStyle = `hsl(${95 + Math.random() * 25},${40 + Math.random() * 20}%,${28 + Math.random() * 22}%)`; g.fillRect(Math.random() * w, Math.random() * w, 3, 6); }
+}, 256, 256);
+grass.wrapS = grass.wrapT = THREE.RepeatWrapping; grass.repeat.set(12, 3);
+const profile = [];
+for (let i = 0; i <= 48; i++) { const r = HILL_R * (1 - i / 48); profile.push(new THREE.Vector2(r, ground(r))); }
+const hill = new THREE.Mesh(new THREE.LatheGeometry(profile, 96), new THREE.MeshStandardMaterial({ map: grass, roughness: 0.95 }));
+hill.receiveShadow = true;
+S.scene.add(hill);
+
+const stoneSide = new THREE.MeshStandardMaterial({ color: 0xa39a8a, roughness: 0.9 });
+SPOTS.forEach((p, i) => {
+  const n = i + 1, big = n === 100, rad = big ? 0.85 : STONE;
+  const top = textTexture((g, w) => {
+    g.fillStyle = big ? '#e8b84a' : n % 10 === 0 ? '#f1d38a' : ['#efe4c8', '#ddd5c4', '#e9d6bf'][n % 3]; g.fillRect(0, 0, w, w);
+    g.fillStyle = '#4a3420'; g.font = `bold ${n > 99 ? 46 : 56}px system-ui`; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillText(n, w / 2, w / 2 + 3);
+  }, 128, 128);
+  const stone = new THREE.Mesh(new THREE.CylinderGeometry(rad, rad * 1.08, 1.6, 28), [stoneSide, new THREE.MeshStandardMaterial({ map: top, roughness: 0.8 }), stoneSide]);
+  stone.position.copy(p).y -= 0.8;
+  stone.rotation.y = p.th + Math.PI / 2; // the number reads upright from outside the hill
+  stone.castShadow = stone.receiveShadow = true;
+  S.scene.add(stone);
+});
+// the flag on the summit
+const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 1.8), new THREE.MeshStandardMaterial({ color: 0x8a6a3a }));
+pole.position.set(0, HILL_H + 0.25 + 0.9, -0.6); pole.castShadow = true;
+const clothGeo = new THREE.PlaneGeometry(0.9, 0.55, 12, 4); clothGeo.translate(0.45, 0, 0);
+const cloth = new THREE.Mesh(clothGeo, new THREE.MeshStandardMaterial({ color: 0xe0453c, side: THREE.DoubleSide, roughness: 0.7 }));
+cloth.position.set(0.035, 0.6, 0); cloth.castShadow = true; pole.add(cloth);
+const flat = clothGeo.attributes.position.array.slice();
+S.onFrame(() => {
+  const p = clothGeo.attributes.position, t = performance.now() / 300;
+  for (let i = 0; i < p.count; i++) { const x = flat[i * 3]; p.setZ(i, Math.sin(x * 6 - t) * 0.08 * x); }
+  p.needsUpdate = true; clothGeo.computeVertexNormals();
+});
+S.scene.add(pole);
+
+// A path from A to B that stays clear of the hill and the stones (lift above them), with an optional sideways wiggle.
+function overHill(A, B, lift, wiggle = 0, phase = 0) {
+  const side = new V3(B.z - A.z, 0, A.x - B.x).normalize(), pts = [], N = Math.max(6, Math.ceil(A.distanceTo(B) / 0.25));
+  for (let i = 0; i <= N; i++) {
+    const t = i / N, p = A.clone().lerp(B, t).addScaledVector(side, Math.sin(t * Math.PI * 2.5 + phase) * wiggle * Math.sin(Math.PI * t));
+    p.y = Math.max(p.y, heightAt(p.x, p.z) + lift);
+    pts.push(p);
+  }
+  return new THREE.CatmullRomCurve3(pts);
+}
+
+// ---------- ladders: two rails and rungs, arched over the slope ----------
 const wood = new THREE.MeshStandardMaterial({ color: 0xc8963e, roughness: 0.6 });
 const ladderPaths = {};
 for (const [a, b] of Object.entries(LADDERS)) {
-  const A = square(+a, 0.18), B = square(b, 0.18), dir = B.clone().sub(A), len = dir.length();
-  const side = new V3(-dir.z, 0, dir.x).normalize().multiplyScalar(0.22);
+  const curve = overHill(square(+a, 0.12), square(b, 0.12), 0.22), len = curve.getLength();
+  const ends = square(b, 0).sub(square(+a, 0)), side = new V3(-ends.z, 0, ends.x).normalize().multiplyScalar(0.2);
   const ladder = new THREE.Group();
   for (const s of [1, -1]) {
-    const rail = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, len), wood);
-    rail.position.copy(A).add(B).multiplyScalar(0.5).addScaledVector(side, s);
-    rail.quaternion.setFromUnitVectors(new V3(0, 1, 0), dir.clone().normalize());
-    ladder.add(rail);
+    const rail = new THREE.CatmullRomCurve3(curve.getSpacedPoints(24).map((p) => p.addScaledVector(side, s)));
+    ladder.add(new THREE.Mesh(new THREE.TubeGeometry(rail, 48, 0.045, 8), wood));
   }
-  for (let t = 0.12; t < 1; t += 0.38 / len) {
-    const rung = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.44), wood);
-    rung.position.lerpVectors(A, B, t);
+  for (let t = 0.08; t < 0.97; t += 0.3 / len) {
+    const rung = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.4), wood);
+    curve.getPointAt(t, rung.position);
     rung.quaternion.setFromUnitVectors(new V3(0, 1, 0), side.clone().normalize());
     ladder.add(rung);
   }
   ladder.traverse((o) => (o.castShadow = true));
   S.scene.add(ladder);
-  ladderPaths[a] = [A, B];
+  ladderPaths[a] = curve;
 }
 
-// ---------- snakes: a tapered striped tube with a head whose jaw opens ----------
+// ---------- snakes: a thick patterned body that only tapers at the tail, a wedge head, slit eyes and a flicking tongue ----------
 const snakes = {};
+const BODY = 0.15;
 Object.entries(SNAKES).forEach(([h, t], k) => {
-  const H = square(+h, 0.22), T = square(t, 0.16), d = T.clone().sub(H), side = new V3(-d.z, 0, d.x).normalize();
-  const pts = [H];
-  for (let i = 1; i < 6; i++) pts.push(H.clone().lerp(T, i / 6).addScaledVector(side, Math.sin(i * 1.7 + k) * 0.55));
-  pts.push(T);
-  const curve = new THREE.CatmullRomCurve3(pts);
+  const H = square(+h, BODY), T = square(t, BODY * 0.4);
+  const curve = overHill(H, T, BODY, 0.45, k), len = curve.getLength();
   const hue = [0.33, 0.08, 0.75, 0.55, 0.13, 0.95, 0.45, 0.02][k];
-  const stripes = textTexture((g, w, hh) => {
-    for (let i = 0; i < 16; i++) { g.fillStyle = new THREE.Color().setHSL(hue, 0.8, i % 2 ? 0.32 : 0.45).getStyle(); g.fillRect(i * w / 16, 0, w / 16, hh); }
-  }, 256, 32);
-  stripes.wrapS = THREE.RepeatWrapping; stripes.repeat.set(Math.ceil(d.length()), 1);
-  const skin = new THREE.MeshStandardMaterial({ map: stripes, roughness: 0.45 });
-  const geo = new THREE.TubeGeometry(curve, 120, 0.14, 12);
+  const col = (l, s = 0.7) => new THREE.Color().setHSL(hue, s, l).getStyle();
+  const skin = textTexture((g, w, hh) => { // diamonds down the back, a pale belly underneath
+    g.fillStyle = col(0.4); g.fillRect(0, 0, w, hh);
+    g.fillStyle = col(0.75, 0.45); g.fillRect(0, hh * 0.35, w, hh * 0.3);
+    for (let i = 0; i < 4; i++) {
+      const cx = (i + 0.5) * w / 4;
+      for (const cy of [0, hh]) {
+        g.fillStyle = col(0.2); g.beginPath(); g.moveTo(cx - w / 8, cy); g.lineTo(cx, cy - hh * 0.3); g.lineTo(cx + w / 8, cy); g.lineTo(cx, cy + hh * 0.3); g.fill();
+        g.fillStyle = col(0.6); g.beginPath(); g.moveTo(cx - w / 16, cy); g.lineTo(cx, cy - hh * 0.14); g.lineTo(cx + w / 16, cy); g.lineTo(cx, cy + hh * 0.14); g.fill();
+      }
+    }
+  }, 256, 64);
+  skin.wrapS = skin.wrapT = THREE.RepeatWrapping; skin.repeat.set(Math.ceil(len / 1.1), 1);
+  const SEG = 160, geo = new THREE.TubeGeometry(curve, SEG, BODY, 14);
   const p = geo.attributes.position, c = new V3(), v = new V3();
-  for (let i = 0; i <= 120; i++) { // taper from a thick neck to a thin tail
-    curve.getPointAt(i / 120, c);
-    const k2 = 1 - 0.75 * (i / 120) ** 1.3;
-    for (let j = 0; j <= 12; j++) { const idx = i * 13 + j; v.fromBufferAttribute(p, idx).sub(c).multiplyScalar(k2).add(c); p.setXYZ(idx, v.x, v.y, v.z); }
+  for (let i = 0; i <= SEG; i++) { // even thickness, then a point at the tail
+    const u = i / SEG, r = u < 0.6 ? 1 : 1 - 0.9 * ((u - 0.6) / 0.4) ** 1.4;
+    curve.getPointAt(u, c);
+    for (let j = 0; j <= 14; j++) { const idx = i * 15 + j; v.fromBufferAttribute(p, idx).sub(c).multiplyScalar(r).add(c); p.setXYZ(idx, v.x, v.y, v.z); }
   }
   geo.computeVertexNormals();
-  const body = new THREE.Mesh(geo, skin);
+  const skinMat = new THREE.MeshStandardMaterial({ map: skin, roughness: 0.45 });
+  const body = new THREE.Mesh(geo, skinMat);
   body.castShadow = true;
   S.scene.add(body);
 
-  const head = new THREE.Group();
-  head.position.copy(H).setY(0.28);
-  head.lookAt(H.clone().sub(curve.getPointAt(0.04)).add(H).setY(0.28)); // faces away from its body
-  const headMat = new THREE.MeshStandardMaterial({ color: new THREE.Color().setHSL(hue, 0.8, 0.32), roughness: 0.4 });
-  const upper = new THREE.Mesh(new THREE.SphereGeometry(0.26, 24, 12, 0, Math.PI * 2, 0, Math.PI / 2), headMat);
-  const lower = new THREE.Mesh(new THREE.SphereGeometry(0.26, 24, 12, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2), headMat);
-  for (const jaw of [upper, lower]) { jaw.scale.set(1, 0.6, 1.35); jaw.position.z = 0.08; jaw.castShadow = true; }
-  const hinge = new THREE.Group(); hinge.position.z = -0.2; head.add(hinge); // the upper jaw swings open from the back
-  upper.position.z = 0.28; hinge.add(upper);
+  // the head: two half-ellipsoids pinched to a wedge, narrow at the snout and wide at the jaw
+  const half = (lower) => {
+    const g = new THREE.SphereGeometry(0.21, 24, 12, 0, Math.PI * 2, lower ? Math.PI / 2 : 0, Math.PI / 2);
+    g.scale(1, lower ? 0.38 : 0.55, 1.5);
+    const q = g.attributes.position;
+    for (let i = 0; i < q.count; i++) { const z = q.getZ(i) / 0.315; q.setX(i, q.getX(i) * (1 - 0.35 * z)); q.setY(i, q.getY(i) * (1 - 0.25 * z)); }
+    g.computeVertexNormals();
+    return g;
+  };
+  const head = new THREE.Group(), sway = new THREE.Group();
+  head.position.copy(H);
+  head.lookAt(H.clone().multiplyScalar(2).sub(curve.getPointAt(0.02))); // faces away from its body
+  head.add(sway);
+  const headMat = new THREE.MeshStandardMaterial({ color: col(0.36), roughness: 0.4 });
+  const upper = new THREE.Mesh(half(false), headMat), lower = new THREE.Mesh(half(true), headMat);
+  const hinge = new THREE.Group(); hinge.position.z = -0.24; sway.add(hinge); // the upper jaw swings open from the back
+  upper.position.z = 0.32; hinge.add(upper);
   lower.position.z = 0.08;
-  const mouth = new THREE.Mesh(new THREE.CircleGeometry(0.22, 24), new THREE.MeshBasicMaterial({ color: 0x5a0d14 }));
-  mouth.rotation.x = -Math.PI / 2; mouth.scale.set(1, 1.35, 1); mouth.position.set(0, 0.001, 0.08);
+  for (const j of [upper, lower]) j.castShadow = true;
+  const mouth = new THREE.Mesh(new THREE.CircleGeometry(0.18, 24), new THREE.MeshBasicMaterial({ color: 0x5a0d14 }));
+  mouth.rotation.x = -Math.PI / 2; mouth.scale.set(0.9, 1.5, 1); mouth.position.set(0, 0.002, 0.08);
   for (const s of [1, -1]) {
-    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.06, 12, 8), new THREE.MeshStandardMaterial({ color: 0xffffff }));
-    eye.position.set(s * 0.12, 0.13, 0.12);
-    const pupil = new THREE.Mesh(new THREE.SphereGeometry(0.03, 8, 6), new THREE.MeshBasicMaterial({ color: 0x111111 }));
-    pupil.position.set(0, 0.01, 0.04); eye.add(pupil); upper.add(eye);
+    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.05, 12, 8), new THREE.MeshStandardMaterial({ color: 0xf5d020, roughness: 0.2 }));
+    eye.position.set(s * 0.14, 0.07, -0.02);
+    const slit = new THREE.Mesh(new THREE.SphereGeometry(0.03, 8, 6), new THREE.MeshBasicMaterial({ color: 0x111111 }));
+    slit.scale.set(0.3, 1.2, 0.5); slit.position.set(s * 0.03, 0, 0.025); eye.add(slit); upper.add(eye);
   }
-  head.add(lower, mouth);
+  const tongue = new THREE.Group(), red = new THREE.MeshBasicMaterial({ color: 0xd0102a });
+  const stem = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.012, 0.16), red); stem.position.z = 0.08; tongue.add(stem);
+  for (const s of [1, -1]) {
+    const fork = new THREE.Mesh(new THREE.BoxGeometry(0.016, 0.01, 0.08), red);
+    fork.position.set(s * 0.018, 0, 0.19); fork.rotation.y = s * 0.45; tongue.add(fork);
+  }
+  tongue.position.set(0, 0.01, 0.36);
+  sway.add(lower, mouth, tongue);
   S.scene.add(head);
-  const bulge = new THREE.Mesh(new THREE.SphereGeometry(0.24, 16, 12), headMat);
+  const bulge = new THREE.Mesh(new THREE.SphereGeometry(BODY * 1.6, 16, 12), skinMat);
   bulge.visible = false;
   S.scene.add(bulge);
   snakes[h] = { curve, head, hinge, bulge };
-  S.onFrame(() => (head.rotation.z = Math.sin(performance.now() / 600 + k) * 0.08)); // a little idle sway
+  S.onFrame(() => {
+    const now = performance.now() / 1000 + k * 0.7;
+    sway.rotation.y = Math.sin(now * 1.4) * 0.12; // a little idle sway
+    const f = now % 2.4; // flick the tongue out every couple of seconds
+    tongue.scale.z = f < 0.35 ? Math.sin((f / 0.35) * Math.PI) : 0.001;
+    tongue.rotation.x = Math.sin(now * 40) * 0.15;
+  });
 });
 
 // ---------- pieces: turned wooden pawns ----------
@@ -161,11 +230,11 @@ const pieces = COLORS.map((color) => {
   S.scene.add(m);
   return m;
 });
-const startSpot = (i) => new V3(-5.1 + i * 0.55, 0, 5.9); // off the board, beside square 1
-const CORNER = [[-0.2, -0.18], [0.2, -0.18], [-0.2, 0.18], [0.2, 0.18]]; // up to four pieces share a square
+const startSpot = (i) => { const x = -3.4 + i * 0.5, z = 6.3; return new V3(x, ground(Math.hypot(x, z)), z); }; // on the grass at the foot of the hill, by square 1
+const CORNER = [[-0.15, -0.14], [0.15, -0.14], [-0.15, 0.14], [0.15, 0.14]]; // up to four pieces share a square
 const spot = (n, i) => (n === 0 ? startSpot(i) : square(n, 0).add(new V3(CORNER[i][0], 0, CORNER[i][1])));
 pieces.forEach((pc, i) => { pc.position.copy(startSpot(i)); pc.visible = i < 2; });
-const dieSpot = new V3(6.6, 0, 2);
+const dieSpot = new V3(6.4, 0, 6.2);
 const die = makeDie();
 die.position.copy(dieSpot).setY(0.3);
 S.scene.add(die); // always on the table: click it to roll
@@ -187,9 +256,9 @@ function show(p, r, steps, kind, landed) {
   }).catch((e) => console.error(e)).finally(() => { if (g === gen) animating = Math.max(0, animating - 1); updateButtons(); });
 }
 async function climb(pc, at, p) {
-  const [A, B] = ladderPaths[at], to = spot(LADDERS[at], p);
-  await new Promise((r) => S.tween(pc, 0.25 + A.distanceTo(B) * 0.18, (t) => {
-    pc.position.lerpVectors(A, B, ease.inOut(t)).setY(0.15 + Math.abs(Math.sin(t * Math.PI * A.distanceTo(B) * 2.6)) * 0.12); // bobs rung by rung
+  const curve = ladderPaths[at], len = curve.getLength(), to = spot(LADDERS[at], p);
+  await new Promise((r) => S.tween(pc, 0.25 + len * 0.18, (t) => {
+    curve.getPointAt(ease.inOut(t), pc.position).y += Math.abs(Math.sin(t * Math.PI * len * 2.6)) * 0.1 - 0.05; // bobs rung by rung
   }, r));
   await walk(S, pc, [to], { height: 0.3 });
 }
@@ -215,7 +284,7 @@ async function eaten(pc, at, p) {
   pc.position.copy(tail); pc.visible = true;
   await tw(pc, 0.5, (t) => {
     pc.scale.setScalar(Math.max(0.05, ease.back(t)));
-    pc.position.lerpVectors(tail, to, t).y = Math.sin(Math.PI * t) * 0.9;
+    pc.position.lerpVectors(tail, to, t).y += Math.sin(Math.PI * t) * 0.9;
   });
   pc.scale.setScalar(1);
 }
@@ -226,7 +295,7 @@ const roll = () => 1 + Math.floor(Math.random() * 6);
 const match = createMatch({
   game: 'snakes', title: 'Snakes & Ladders', names: NAMES, players: [2, 4],
   actions: '<button id="roll" class="go">🎲 Roll</button>',
-  help: `<p>Take turns rolling the die (click the Roll button, the die itself, or press Space) and move that many squares.</p>
+  help: `<p>Race up the hill to the flag on square 100. Take turns rolling the die (click the Roll button, the die itself, or press Space) and move that many squares.</p>
     <ul><li>Land at the foot of a <b>ladder</b> to climb it.</li><li>Land on a <b>snake's head</b> and it swallows you, you come out at its tail.</li>
     <li>First to reach <b>100</b> wins. You need the exact number: if the roll would take you past 100, you stay put.</li></ul>`,
   rules: {

@@ -13,9 +13,11 @@
 <script type="module">
 import * as THREE from 'three';
 import { createScene, createMatch, ease } from './common.js';
+import { forestBackdrop } from '../book/world.js';
 
 const COLS = 7, ROWS = 6, GAP = 1.1, BASE = 0.9;
 const S = createScene({ camera: [2, 6, 17], target: [0, 4, 0], minDistance: 9, maxDistance: 30 });
+forestBackdrop(S, [5.6, 3.2]); // the rack stands on the mossy rock in the dashboard's forest
 const NAMES = ['Red', 'Yellow'], COLORS = [0xd8343a, 0xf2c230];
 
 // ---------- rules ----------
