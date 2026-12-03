@@ -119,30 +119,41 @@ export function createMatch({ game, title, names, rules, onSeat, modes = ['local
           ${counts.map((n, i) => `<button data-players="${n}" aria-pressed="${!i}">${n} players</button>`).join('')}
         </div>
         <div id="online" hidden>
-          <button id="create">Create room</button>
-          <form id="join"><input id="code" maxlength="8" placeholder="Room code" aria-label="Room code" autocomplete="off"><button>Join</button></form>
+          <label class="field">Your nickname <input id="nick" maxlength="16" placeholder="e.g. Sam" autocomplete="nickname"></label>
+          <form id="join"><label class="field">Room code <input id="code" maxlength="8" placeholder="Leave empty to create a room" autocomplete="off"></label></form>
           <p id="room"></p>
         </div>
       </section>
       ${settings ? `<section><h3>Settings</h3>${settings}</section>` : ''}
       ${help ? `<section><h3>How to play</h3><div class="help">${help}</div></section>` : ''}
-      <button id="newGame" class="primary">New game</button>
-    </dialog>`);
+      <button id="newGame" class="primary">Start game</button>
+    </dialog>
+    <div id="roomTag" role="status" hidden></div>
+    <aside id="scores" class="scores" aria-label="Scoreboard"><div class="ribbon"><h3>Scoreboard</h3></div></aside>`);
   const $ = (id) => document.getElementById(id);
+  // the game's score chips hang on a bookmark ribbon at the side instead of sitting in the top bar
+  const chips = document.querySelector('.actions > .chips, .bottom > .chips');
+  if (chips) { const from = chips.parentElement; $('scores').firstChild.append(chips); if (from.matches('.bottom') && !from.children.length) from.remove(); }
 
+  let started = false, begun = false; // started: the host pressed Start in this online room. begun: the menu's first Start was pressed
+  // online nicknames go after the seat's own name ("Red (Sam)"). The game's names array is updated in place, so the game's own text shows them too.
+  const BASE = names.slice(), clean = (t) => String(t || '').replace(/[<>&"'`]/g, '').trim().slice(0, 16);
+  const setNicks = (list = []) => BASE.forEach((b, k) => (names[k] = list[k] ? `${b} (${clean(list[k])})` : b));
+  const isStarted = () => (rules.started ? rules.started() : started); // lobby games (Bingo) run their own start
   let mode = modes[0] || 'local', count = minP, seat = null, gen = 0, thinking = false, aiRunning = false, es = null, roomCode = null, present = [];
   const id = sessionStorage.getItem('playerId') || Math.random().toString(36).slice(2, 12);
   sessionStorage.setItem('playerId', id); // survives a reload, so you get your seat back
 
   // rules.open: no turns, any player may move at any time (Bingo); apply(move, seat) is told who moved
   const myTurn = () => (rules.open ? mode !== 'online' || seat !== null : mode === 'local') || (mode === 'ai' && rules.turn() === 0) || (mode === 'online' && seat === rules.turn());
-  const canPlay = () => !rules.result() && !thinking && myTurn() && (mode !== 'online' || !!roomCode);
+  const canPlay = () => !rules.result() && !thinking && myTurn() && (mode !== 'online' || (!!roomCode && (started || rules.open)));
 
   function statusText() {
     const r = rules.result();
     if (r) return r.text;
     if (thinking) return `Computer (${names[rules.turn()]}) is thinking…`;
     if (mode === 'online' && !roomCode) return 'Open the menu to create or join a room';
+    if (mode === 'online' && !isStarted() && !rules.open) return seat === 0 ? 'Share the room code, then press Start game' : 'Waiting for the host to start the game';
     let s = rules.describe?.() ?? `${names[rules.turn()]} to move`;
     if (you() !== null && (rules.places?.() ?? []).some(([p]) => p === you())) s = `You're finished, watching · ${s}`;
     if (mode === 'online') {
@@ -183,6 +194,10 @@ export function createMatch({ game, title, names, rules, onSeat, modes = ['local
   }
   function status() {
     announce();
+    const btn = $('newGame'), inRoom = mode === 'online' && !!roomCode;
+    btn.hidden = inRoom && seat !== 0; // only the host starts a room's games; the others just wait
+    btn.textContent = mode !== 'online' ? (begun ? 'New game' : 'Start game') : !roomCode ? ($('code').value.trim() ? 'Join room' : 'Create room') : isStarted() ? 'New game' : 'Start game';
+    $('roomTag').hidden = !inRoom || isStarted();
     $('status').textContent = statusText();
     if ($('menu').open) $('info').innerHTML = info();
   }
@@ -228,23 +243,25 @@ export function createMatch({ game, title, names, rules, onSeat, modes = ['local
   function connect(code, create) {
     leave();
     if (location.protocol === 'file:') { $('room').textContent = 'Online play needs the server: run "node server.js" and open the address it prints.'; return; }
-    es = new EventSource(`/room?code=${code}&game=${game}&id=${id}${create ? `&create=1&players=${count}` : ''}`);
+    es = new EventSource(`/room?code=${code}&game=${game}&id=${id}&name=${encodeURIComponent(clean($('nick').value))}${create ? `&create=1&players=${count}` : ''}`);
     es.onmessage = (e) => {
       const msg = JSON.parse(e.data);
       if (msg.type === 'error') { leave(); $('room').textContent = msg.text; status(); return; }
       if (msg.type === 'hello') {
-        roomCode = code; seat = msg.seat; count = msg.players || 2;
+        roomCode = code; seat = msg.seat; count = msg.players || 2; started = !!msg.started;
         press('data-players', count);
         history.replaceState(null, '', `?room=${code}`);
         const local = /^(localhost|127\.|\[::1\])/.test(location.hostname) && msg.lan;
         $('room').innerHTML = `Room <b>${code}</b> (${count} players). Others join with this code, or open<br><span class="link">${local ? msg.lan + location.pathname + location.search : location.href}</span>`;
+        $('roomTag').innerHTML = `<span>Room code</span><b>${code}</b><span>${seat === 0 ? 'Share it, then start when everyone is in' : 'Waiting for the host to start'}</span>${seat === 0 ? '<button class="go" id="tagStart">Start game</button>' : ''}`;
+        menu.close(); // so the room code at the top is in view
         newGame(true);
         onSeat?.(seat); // before the replay, so a game can restore what it keeps private (like a hidden fleet)
         for (const m of msg.log) if (rules.open || m.seat === rules.turn()) rules.apply(m.move, m.seat);
       }
-      if (msg.type === 'players') { present = msg.seats; if (rules.open) count = msg.seats.length; } // a lobby grows as people join
+      if (msg.type === 'players') { present = msg.seats; setNicks(msg.names); if (rules.open) count = msg.seats.length; } // a lobby grows as people join
       if (msg.type === 'move' && (rules.open || msg.seat === rules.turn())) rules.apply(msg.move, msg.seat); // a move only counts from the player whose turn it is
-      if (msg.type === 'reset') newGame();
+      if (msg.type === 'reset') { started = true; newGame(); }
       status();
     };
     es.onerror = () => { if (es?.readyState === EventSource.CONNECTING) $('room').textContent = 'Reconnecting…'; };
@@ -254,7 +271,7 @@ export function createMatch({ game, title, names, rules, onSeat, modes = ['local
     mode = m;
     press('data-mode', m);
     $('online').hidden = m !== 'online';
-    if (m !== 'online') { leave(); history.replaceState(null, '', location.pathname); }
+    if (m !== 'online') { leave(); setNicks(); history.replaceState(null, '', location.pathname); }
     newGame();
     if (m !== 'online') onSeat?.(0);
   }
@@ -263,22 +280,38 @@ export function createMatch({ game, title, names, rules, onSeat, modes = ['local
     if (mode === 'online' && roomCode) { $('room').textContent = 'The number of players is set when the room is created.'; return; }
     count = +b.dataset.players; press('data-players', count); newGame();
   };
-  $('create').onclick = () => {
-    const abc = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // no 0/O or 1/I to mix up
-    connect(Array.from({ length: 4 }, () => abc[Math.floor(Math.random() * abc.length)]).join(''), true);
-  };
-  $('join').onsubmit = (e) => { e.preventDefault(); const c = $('code').value.trim().toUpperCase(); if (c) connect(c, false); };
-  $('newGame').onclick = () => { if (mode === 'online') { if (roomCode && seat !== null) post({ type: 'reset' }); } else newGame(); $('menu').close(); };
+  // the menu's bottom button: Start / New game, or online: Create room (code box empty), Join room (code typed), then the host's Start
+  function primary() {
+    if (mode !== 'online') { begun = true; newGame(); menu.close(); return; }
+    if (!roomCode) {
+      const abc = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789', typed = $('code').value.trim().toUpperCase(); // no 0/O or 1/I to mix up
+      connect(typed || Array.from({ length: 4 }, () => abc[Math.floor(Math.random() * abc.length)]).join(''), !typed);
+      return;
+    }
+    if (seat !== 0) return;
+    if (!isStarted() && rules.start) rules.start(); else post({ type: 'reset' });
+    menu.close();
+  }
+  const menu = $('menu');
+  $('newGame').onclick = primary;
+  $('roomTag').onclick = (e) => e.target.id === 'tagStart' && primary();
+  $('join').onsubmit = (e) => { e.preventDefault(); primary(); };
+  $('code').oninput = status;
+  $('nick').value = localStorage.getItem('nickname') || '';
+  $('nick').oninput = () => localStorage.setItem('nickname', clean($('nick').value));
 
   // ---------- menu ----------
-  const menu = $('menu');
   $('menuBtn').onclick = () => { $('info').innerHTML = info(); menu.showModal(); };
   $('closeMenu').onclick = () => menu.close();
   menu.addEventListener('click', (e) => { if (e.target === menu) menu.close(); }); // click outside the box closes it
   setInterval(() => menu.open && ($('info').innerHTML = info()), 500);
 
+  menu.addEventListener('close', () => { if (mode !== 'online') begun = true; status(); });
+  // games with a choice of opponents ask first: the menu opens before anything is played. A room link fills in the code, you press Join.
   const fromLink = new URLSearchParams(location.search).get('room');
-  if (fromLink) { setMode('online'); connect(fromLink.toUpperCase(), false); } else status();
+  if (fromLink) { setMode('online'); $('code').value = fromLink.toUpperCase(); }
+  status();
+  if (fromLink || modes.length > 1 || counts.length > 1) { $('info').innerHTML = info(); menu.showModal(); }
 
   return {
     submit, canPlay, status, newGame, present: () => present,

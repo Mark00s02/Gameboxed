@@ -17,8 +17,12 @@ assert.equal(relay(room, 'player1', { type: 'move', move: { from: 'e2', to: 'e4'
 assert.equal(relay(room, 'player3', { type: 'move', move: 1 }), false); // spectators can't play
 assert.equal(relay(room, 'player1', { type: 'hack' }), false);
 assert.deepEqual(room.log, [{ type: 'move', move: { from: 'e2', to: 'e4' }, seat: 0 }]);
+assert.equal(room.started, false);
 relay(room, 'player2', { type: 'reset' });
 assert.deepEqual(room.log, []);
+assert.equal(room.started, true);
+joinRoom(q({ code: 'ABCD', game: 'chess', id: 'player2', name: ' <b>Sam</b> ' }));
+assert.equal(room.names[1], 'bSam/b'); // no HTML gets through
 const four = joinRoom(q({ code: 'FOUR', game: 'snakes', id: 'p1aaaa', create: '1', players: '4' }));
 assert.equal(four.room.seats.length, 4);
 assert.equal(joinRoom(q({ code: 'FOURB', game: 'chess', id: 'p1aaaa', create: '1', players: '4' })).room.seats.length, 2); // chess stays 2

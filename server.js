@@ -1,7 +1,8 @@
 // Serves this folder and relays game moves between players in the same room. No dependencies.
 // Run: node server.js   (optional: PORT=8080 node server.js) then open the printed address on each PC.
 // Rooms: GET /room?code&game&id&create  -> event stream (hello with your seat and the move log, then relayed messages)
-//        POST /room?code&id  {type:'move', move} | {type:'reset'}  -> sent to everyone in the room
+//        POST /room?code&id  {type:'move', move} | {type:'reset'}  -> sent to everyone in the room (the first reset starts the game)
+//        &name= on GET is your nickname, sent to everyone in the 'players' message
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -20,7 +21,8 @@ const rooms = new Map(); // code -> { game, seats: [id per seat], clients: Map(i
 
 const send = (res, msg) => res.write(`data: ${JSON.stringify(msg)}\n\n`);
 const broadcast = (room, msg) => { for (const res of room.clients.values()) send(res, msg); };
-const players = (room) => broadcast(room, { type: 'players', seats: room.seats.map((id) => !!id && room.clients.has(id)) });
+const players = (room) => broadcast(room, { type: 'players', seats: room.seats.map((id) => !!id && room.clients.has(id)), names: room.seats.map((_, k) => room.names[k] || '') });
+export const nickname = (s) => String(s || '').replace(/[<>&"'`]/g, '').trim().slice(0, 16); // shown in other players' pages, so no HTML
 
 export function joinRoom(params) {
   const code = String(params.get('code') || '').toUpperCase(), game = params.get('game'), id = params.get('id') || '';
@@ -30,12 +32,13 @@ export function joinRoom(params) {
     if (params.get('create') !== '1') return { error: `No room with code ${code}` };
     if (rooms.size >= 500) return { error: 'Too many rooms on this server' };
     const n = OPEN.has(game) ? 0 : Math.min(MAX_PLAYERS[game], Math.max(2, parseInt(params.get('players'), 10) || 2));
-    rooms.set(code, (room = { game, seats: Array(n).fill(null), clients: new Map(), log: [] }));
+    rooms.set(code, (room = { game, seats: Array(n).fill(null), names: [], started: false, clients: new Map(), log: [] }));
   }
   if (room.game !== game) return { error: `Room ${code} is playing ${room.game}, not ${game}` };
   let seat = room.seats.indexOf(id);
   if (seat < 0) { seat = room.seats.indexOf(null); if (seat >= 0) room.seats[seat] = id; }
   if (seat < 0 && OPEN.has(game) && room.seats.length < MAX_PLAYERS[game]) seat = room.seats.push(id) - 1;
+  if (seat >= 0) room.names[seat] = nickname(params.get('name'));
   return { room, code, id, seat: seat < 0 ? null : seat };
 }
 
@@ -44,7 +47,7 @@ export function relay(room, id, msg) {
   const seat = room.seats.indexOf(id);
   if (seat < 0) return false; // spectators can watch but not play
   const out = msg.type === 'move' ? { type: 'move', move: msg.move, seat } : { type: 'reset', seat };
-  if (out.type === 'reset') room.log = []; else room.log.push(out);
+  if (out.type === 'reset') { room.log = []; room.started = true; } else room.log.push(out); // the first reset is the host pressing Start
   broadcast(room, out);
   return true;
 }
@@ -57,7 +60,7 @@ function roomRequest(req, res, url) {
     const { room, code, id, seat } = j;
     room.clients.get(id)?.end(); // same player reconnecting: drop the old stream
     room.clients.set(id, res);
-    send(res, { type: 'hello', seat, players: room.seats.length, log: room.log, lan: LAN && `http://${LAN}:${PORT}` }); // so a room link opened on localhost still works on other PCs
+    send(res, { type: 'hello', seat, players: room.seats.length, started: room.started, log: room.log, lan: LAN && `http://${LAN}:${PORT}` }); // so a room link opened on localhost still works on other PCs
     players(room);
     const ping = setInterval(() => res.write(': ping\n\n'), 25000);
     req.on('close', () => {
